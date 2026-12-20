@@ -21,22 +21,166 @@ main{padding:37px 0 65px}.head{display:flex;justify-content:space-between;align-
 </main><footer><div class="wrap"><b>Axom Careers</b><p>Helping job seekers discover recruitment information across Assam. Listings link to the original source wherever available.</p>© 2026 Axom Careers</div></footer>
 <script>
 let allJobs=[];
-const list=document.getElementById('list'), statusBox=document.getElementById('status');
-function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function render(){
- const q=document.getElementById('q').value.toLowerCase().trim();
- const items=allJobs.filter(j=>(j.title+' '+j.organisation+' '+j.description+' '+j.sourceDomain).toLowerCase().includes(q));
- list.innerHTML=items.length?items.map(j=>`<article class="job"><div class="jobtop"><span class="source">${esc(j.sourceDomain||'Official source')}</span><span class="date">Found ${j.discoveredAt?new Date(j.discoveredAt).toLocaleDateString():'recently'}</span></div><h3>${esc(j.title)}</h3><p class="desc">${esc(j.description)}</p><div class="jobfoot"><span class="domain">${esc(j.url)}</span><a class="apply" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">View source ↗</a></div></article>`).join(''):'<div class="empty">No matching notices found. Try another search or check again later.</div>';
+
+<script>
+let allJobs = [];
+
+const list = document.getElementById("list");
+const statusBox = document.getElementById("status");
+
+const jobKeywords = [
+  "recruitment", "vacancy", "vacancies", "job",
+  "jobs", "hiring", "apply", "application",
+  "notification", "admit card", "exam",
+  "selection", "appointment", "career",
+  "teacher", "police", "constable", "grade iii",
+  "grade iv", "assam direct recruitment",
+  "apsc", "slprb", "nhm", "dme"
+];
+
+function esc(s) {
+  return String(s || "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[c]));
 }
-async function load(){
- try{
-  const r=await fetch('/api/jobs');const data=await r.json();allJobs=data.jobs||[];
-  statusBox.textContent=data.configured?'Automatic discovery is connected. Results are collected from selected official domains; please verify each notice at its source.':'Automatic search is not configured yet. The site owner must add a search API key to the server.';
-  document.getElementById('updated').textContent=allJobs.length?`${allJobs.length} discovered result(s) · last result saved ${new Date(allJobs[0].discoveredAt).toLocaleString()}`:'No results saved yet.';
-  render();
- }catch(e){statusBox.textContent='Could not connect to the update service. Check that the backend is running.';list.innerHTML='<div class="empty">Job update service is currently unavailable.</div>';}
+
+function isRelevant(job) {
+  const text = (
+    (job.title || "") + " " +
+    (job.description || "") + " " +
+    (job.organisation || "")
+  ).toLowerCase();
+
+  return jobKeywords.some(word => text.includes(word));
 }
-document.getElementById('refresh').onclick=async()=>{const b=document.getElementById('refresh');b.disabled=true;b.textContent='Checking…';try{const r=await fetch('/api/refresh',{method:'POST'});const d=await r.json();if(!r.ok)throw new Error(d.error||'Refresh failed');await load();}catch(e){statusBox.textContent=e.message;}finally{b.disabled=false;b.textContent='↻ Check now';}};
-document.getElementById('searchBtn').onclick=render;document.getElementById('q').addEventListener('keydown',e=>{if(e.key==='Enter')render()});
-load();setInterval(load,5*60*1000);
+
+function render() {
+  const q = document.getElementById("q").value.toLowerCase().trim();
+
+  const items = allJobs.filter(j => {
+    const text = (
+      (j.title || "") + " " +
+      (j.organisation || "") + " " +
+      (j.description || "")
+    ).toLowerCase();
+
+    return isRelevant(j) && text.includes(q);
+  });
+
+  list.innerHTML = items.length
+    ? items.map(j => `
+      <article class="job">
+        <div class="jobtop">
+          <span class="source">JOB DISCOVERY</span>
+          <span class="date">
+            ${j.discoveredAt
+              ? new Date(j.discoveredAt).toLocaleDateString()
+              : "Recently found"}
+          </span>
+        </div>
+
+        <h3>${esc(j.title)}</h3>
+
+        <p class="desc">${esc(j.description)}</p>
+
+        <p class="desc">
+          <strong>Organisation:</strong>
+          ${esc(j.organisation || "Check original source")}
+        </p>
+
+        <div class="warning">
+          Unverified vacancy lead. Check the official employer
+          website before applying.
+        </div>
+
+        <div class="jobfoot">
+          <span class="domain">
+            ${esc(j.sourceDomain || "Search result")}
+          </span>
+
+          <a class="apply"
+             href="${esc(j.url)}"
+             target="_blank"
+             rel="noopener noreferrer">
+             Open result ↗
+          </a>
+        </div>
+      </article>
+    `).join("")
+    : '<div class="empty">No matching recruitment results found. Try another keyword.</div>';
+}
+
+async function load() {
+  try {
+    const response = await fetch("/api/jobs");
+    if (!response.ok) throw new Error("Server error");
+
+    const data = await response.json();
+
+    allJobs = data.jobs || [];
+
+    const relevantCount = allJobs.filter(isRelevant).length;
+
+    statusBox.textContent =
+      "Free job discovery is connected. " +
+      relevantCount +
+      " recruitment-related result(s) found. " +
+      "Please verify every vacancy on the official employer website.";
+
+    document.getElementById("updated").textContent =
+      relevantCount
+        ? relevantCount + " relevant results found. Last check: " +
+          new Date().toLocaleString()
+        : "No relevant job results found yet.";
+
+    render();
+
+  } catch (error) {
+    statusBox.textContent =
+      "Unable to connect to the job discovery service.";
+
+    list.innerHTML =
+      '<div class="empty">Please try again later.</div>';
+  }
+}
+
+document.getElementById("refresh").onclick = async () => {
+  const button = document.getElementById("refresh");
+
+  button.disabled = true;
+  button.textContent = "Checking...";
+
+  try {
+    const response = await fetch("/api/refresh", {
+      method: "POST"
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) throw new Error(data.error || "Refresh failed");
+
+    await load();
+
+  } catch (error) {
+    statusBox.textContent = error.message;
+
+  } finally {
+    button.disabled = false;
+    button.textContent = "↻ Check now";
+  }
+};
+
+document.getElementById("searchBtn").onclick = render;
+
+document.getElementById("q").addEventListener("input", render);
+
+load();
+
+setInterval(load, 5 * 60 * 1000);
+</script>
+
 </script></body></html>
