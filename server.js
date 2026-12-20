@@ -12,17 +12,44 @@ const DATA_FILE = path.join(DATA_DIR, "jobs.json");
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
+const officialDomains = [
+  "apsc.nic.in",
+  "apsc.gov.in",
+  "slprbassam.in",
+  "assam.gov.in",
+  "sebaonline.org",
+  "nhm.assam.gov.in",
+  "dme.assam.gov.in",
+  "dhss.assam.gov.in",
+  "skill.assam.gov.in",
+  "upsc.gov.in",
+  "ssc.gov.in",
+  "ibps.in",
+  "rbi.org.in",
+  "indiapost.gov.in",
+  "ncs.gov.in",
+  "nielit.gov.in"
+];
+
 const searchTerms = [
-  "Assam government recruitment vacancy",
-  "Assam latest job notification",
-  "APSC recruitment Assam",
-  "SLPRB Assam recruitment",
-  "Assam direct recruitment",
-  "Guwahati private jobs vacancy",
-  "NHM Assam recruitment",
-  "Assam teacher recruitment",
+  "Assam recruitment vacancy notification",
+  "Assam government jobs application",
+  "Assam direct recruitment advertisement",
   "Assam police recruitment",
-  "Northeast India government jobs"
+  "Assam teacher recruitment",
+  "Assam grade 3 grade 4 recruitment",
+  "Assam health department recruitment",
+  "Assam public service commission recruitment",
+  "Assam government job application form"
+];
+
+const jobWords = [
+  "recruitment", "vacancy", "vacancies",
+  "job", "jobs", "career", "careers",
+  "advertisement", "notification",
+  "application", "appointment",
+  "engagement", "selection", "posts",
+  "hiring", "apprentice", "walk-in"
 ];
 
 function readJobs() {
@@ -44,7 +71,6 @@ function cleanText(value = "") {
     .replace(/<[^>]*>/g, "")
     .replace(/&amp;/g, "&")
     .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
     .replace(/&#39;/g, "'")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
@@ -59,68 +85,113 @@ function getTag(item, tag) {
   return match ? cleanText(match[1]) : "";
 }
 
+function domainOf(url) {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+function isOfficialDomain(host) {
+  return officialDomains.some(domain =>
+    host === domain || host.endsWith("." + domain)
+  );
+}
+
+function isJobTitle(title) {
+  const text = title.toLowerCase();
+  return jobWords.some(word => text.includes(word));
+}
+
+async function resolveOfficialLink(url) {
+  try {
+    const response = await fetch(url, {
+      redirect: "follow",
+      headers: {
+        "User-Agent": "Mozilla/5.0 AxomCareers/1.0"
+      },
+      signal: AbortSignal.timeout(12000)
+    });
+
+    const finalUrl = response.url;
+    const host = domainOf(finalUrl);
+
+    if (!isOfficialDomain(host)) return null;
+
+    return finalUrl;
+  } catch (error) {
+    console.log("Could not resolve link:", error.message);
+    return null;
+  }
+}
+
 async function discoverJobs() {
-  console.log("Starting free job discovery...");
+  console.log("Starting official recruitment search...");
 
   const existing = readJobs();
   const byUrl = new Map(existing.map(job => [job.url, job]));
 
   let discovered = 0;
 
-  for (const term of searchTerms) {
-    try {
+  for (const domain of officialDomains) {
+    for (const term of searchTerms) {
+      const query = `${term} site:${domain} when:7d`;
+
       const rssUrl =
         "https://news.google.com/rss/search?q=" +
-        encodeURIComponent(term + " when:7d") +
+        encodeURIComponent(query) +
         "&hl=en-IN&gl=IN&ceid=IN:en";
 
-      const response = await fetch(rssUrl, {
-        headers: {
-          "User-Agent": "AxomCareers/1.0"
-        },
-        signal: AbortSignal.timeout(20000)
-      });
+      try {
+        const response = await fetch(rssUrl, {
+          headers: { "User-Agent": "Mozilla/5.0 AxomCareers/1.0" },
+          signal: AbortSignal.timeout(15000)
+        });
 
-      if (!response.ok) {
-        console.error("RSS error:", response.status, term);
-        continue;
+        if (!response.ok) continue;
+
+        const xml = await response.text();
+        const items = xml.match(/<item[\s\S]*?<\/item>/gi) || [];
+
+        for (const item of items) {
+          const title = getTag(item, "title");
+          const newsUrl = getTag(item, "link");
+          const description = getTag(item, "description");
+          const pubDate = getTag(item, "pubDate");
+
+          if (!title || !newsUrl || !isJobTitle(title)) continue;
+
+          const officialUrl = await resolveOfficialLink(newsUrl);
+
+          if (!officialUrl || byUrl.has(officialUrl)) continue;
+
+          const sourceDomain = domainOf(officialUrl);
+
+          byUrl.set(officialUrl, {
+            id: Buffer.from(officialUrl).toString("base64url").slice(0, 18),
+            title,
+            organisation: sourceDomain,
+            description: description ||
+              "Open the original official recruitment website for details.",
+            url: officialUrl,
+            sourceDomain,
+            publishedAt: pubDate || null,
+            discoveredAt: new Date().toISOString(),
+            status: "discovered",
+            verificationNote:
+              "Official-domain link discovered automatically. Confirm the original advertisement, eligibility and application dates before applying."
+          });
+
+          discovered++;
+          console.log("New recruitment lead:", title);
+        }
+
+        await new Promise(resolve => setTimeout(resolve, 500));
+
+      } catch (error) {
+        console.error("Search error:", domain, error.message);
       }
-
-      const xml = await response.text();
-      const items = xml.match(/<item[\s\S]*?<\/item>/gi) || [];
-
-      for (const item of items) {
-        const title = getTag(item, "title");
-        const url = getTag(item, "link");
-        const description = getTag(item, "description");
-        const pubDate = getTag(item, "pubDate");
-
-        if (!title || !url || byUrl.has(url)) continue;
-
-        const job = {
-          id: Buffer.from(url).toString("base64url").slice(0, 18),
-          title,
-          organisation: "See original recruitment notice",
-          description: description ||
-            "Open the search result and verify the original recruitment notification.",
-          url,
-          sourceDomain: "Google News RSS",
-          discoveredAt: new Date().toISOString(),
-          publishedAt: pubDate || null,
-          status: "discovered",
-          verificationNote:
-            "Automatically discovered through free news search. This is an unverified lead, not an official recruitment confirmation. Check the employer's official website for eligibility, dates and application details."
-        };
-
-        byUrl.set(url, job);
-        discovered++;
-      }
-
-      // Small delay between searches
-      await new Promise(resolve => setTimeout(resolve, 1000));
-
-    } catch (error) {
-      console.error("Discovery error:", term, error.message);
     }
   }
 
@@ -132,24 +203,21 @@ async function discoverJobs() {
 
   writeJobs(merged);
 
-  console.log(`Discovery finished. Added ${discovered} new results.`);
+  console.log(`Search completed. Added ${discovered} result(s).`);
+
   return discovered;
 }
+
+let refreshRunning = false;
 
 app.get("/api/jobs", (req, res) => {
   const jobs = readJobs().filter(job => job.status !== "hidden");
 
   res.json({
     jobs,
-    lastChecked: jobs.reduce(
-      (latest, job) =>
-        !latest || job.discoveredAt > latest
-          ? job.discoveredAt
-          : latest,
-      null
-    ),
     configured: true,
-    searchProvider: "Free Google News RSS"
+    searchProvider: "Free RSS with official-domain filtering",
+    total: jobs.length
   });
 });
 
@@ -157,12 +225,11 @@ app.get("/api/health", (req, res) => {
   res.json({
     ok: true,
     searchConfigured: true,
-    searchProvider: "Free Google News RSS",
+    searchProvider: "Free RSS",
+    officialDomains: officialDomains.length,
     schedule: process.env.UPDATE_CRON || "0 */6 * * *"
   });
 });
-
-let refreshRunning = false;
 
 app.post("/api/refresh", async (req, res) => {
   if (refreshRunning) {
@@ -178,13 +245,11 @@ app.post("/api/refresh", async (req, res) => {
 
     res.json({
       ok: true,
-      message: "Free job search completed.",
-      added
+      added,
+      message: "Official-domain search completed."
     });
   } catch (error) {
-    res.status(500).json({
-      error: error.message
-    });
+    res.status(500).json({ error: error.message });
   } finally {
     refreshRunning = false;
   }
@@ -197,10 +262,11 @@ if (cron.validate(schedule)) {
     if (refreshRunning) return;
 
     refreshRunning = true;
+
     try {
       await discoverJobs();
     } catch (error) {
-      console.error("Scheduled refresh failed:", error.message);
+      console.error("Scheduled search failed:", error.message);
     } finally {
       refreshRunning = false;
     }
@@ -208,14 +274,15 @@ if (cron.validate(schedule)) {
 }
 
 app.listen(PORT, async () => {
-  console.log(`Axom Careers running on port ${PORT}`);
+  console.log("Axom Careers running on port " + PORT);
 
   if (!readJobs().length) {
     refreshRunning = true;
+
     try {
       await discoverJobs();
     } catch (error) {
-      console.error("Initial discovery failed:", error.message);
+      console.error(error.message);
     } finally {
       refreshRunning = false;
     }
