@@ -1,4 +1,4 @@
-require("dotenv").config();
+
 const express = require("express");
 const cron = require("node-cron");
 const fs = require("fs");
@@ -6,160 +6,218 @@ const path = require("path");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const API_KEY = process.env.BRAVE_SEARCH_API_KEY;
 const DATA_DIR = path.join(__dirname, "data");
 const DATA_FILE = path.join(DATA_DIR, "jobs.json");
+
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
-const officialDomains = [
-  // Assam state government and recruitment bodies
-  "apsc.nic.in", "slprbassam.in", "assam.gov.in", "sebaonline.org",
-  "nhm.assam.gov.in", "dme.assam.gov.in", "dhss.assam.gov.in",
-  "skill.assam.gov.in",
-  // Central government and national recruitment bodies
-  "upsc.gov.in", "ssc.gov.in", "ibps.in", "rbi.org.in",
-  "indiapost.gov.in", "indianrailways.gov.in", "ncs.gov.in",
-  "employmentnews.gov.in", "nielit.gov.in",
-  // Employer-owned career sites (private-sector discovery)
-  "amazon.jobs", "careers.tcs.com", "careers.infosys.com",
-  "careers.wipro.com", "careers.hcltech.com", "careers.accenture.com",
-  "careers.ibm.com", "jobs.cisco.com", "careers.microsoft.com"
+const searchTerms = [
+  "Assam government recruitment vacancy",
+  "Assam latest job notification",
+  "APSC recruitment Assam",
+  "SLPRB Assam recruitment",
+  "Assam direct recruitment",
+  "Guwahati private jobs vacancy",
+  "NHM Assam recruitment",
+  "Assam teacher recruitment",
+  "Assam police recruitment",
+  "Northeast India government jobs"
 ];
 
 function readJobs() {
-  try { return JSON.parse(fs.readFileSync(DATA_FILE, "utf8")); }
-  catch { return []; }
+  try {
+    return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+  } catch {
+    return [];
+  }
 }
+
 function writeJobs(jobs) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(DATA_FILE, JSON.stringify(jobs, null, 2));
 }
+
 function cleanText(value = "") {
-  return String(value).replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+  return String(value)
+    .replace(/<!\[CDATA\[|\]\]>/g, "")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
 }
-function domainOf(url) {
-  try { return new URL(url).hostname.replace(/^www\./, ""); }
-  catch { return ""; }
+
+function getTag(item, tag) {
+  const match = item.match(
+    new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, "i")
+  );
+  return match ? cleanText(match[1]) : "";
 }
 
 async function discoverJobs() {
-  if (!API_KEY) {
-    console.warn("Job discovery skipped: BRAVE_SEARCH_API_KEY is not configured.");
-    return;
-  }
+  console.log("Starting free job discovery...");
+
   const existing = readJobs();
-  const byUrl = new Map(existing.map(j => [j.url, j]));
+  const byUrl = new Map(existing.map(job => [job.url, job]));
+
   let discovered = 0;
 
-  for (const domain of officialDomains) {
-    const query = `Assam OR Guwahati OR Northeast India jobs recruitment vacancy careers application ${new Date().getFullYear()} site:${domain}`;
+  for (const term of searchTerms) {
     try {
-      const response = await fetch(
-        "https://api.search.brave.com/res/v1/web/search?q=" +
-        encodeURIComponent(query) + "&count=10&freshness=pw",
-        { headers: { "Accept": "application/json", "X-Subscription-Token": API_KEY } }
-      );
+      const rssUrl =
+        "https://news.google.com/rss/search?q=" +
+        encodeURIComponent(term + " when:7d") +
+        "&hl=en-IN&gl=IN&ceid=IN:en";
+
+      const response = await fetch(rssUrl, {
+        headers: {
+          "User-Agent": "AxomCareers/1.0"
+        },
+        signal: AbortSignal.timeout(20000)
+      });
+
       if (!response.ok) {
-        console.error(`Search provider returned ${response.status} for ${domain}`);
+        console.error("RSS error:", response.status, term);
         continue;
       }
-      const data = await response.json();
-      const results = (data.web && data.web.results) || [];
-      for (const result of results) {
-        const url = result.url;
-        if (!url || !domainOf(url).endsWith(domain)) continue;
-        if (byUrl.has(url)) continue;
-        const title = cleanText(result.title);
-        const description = cleanText(result.description);
-        if (!title) continue;
-        byUrl.set(url, {
-          id: Buffer.from(url).toString("base64url").slice(0, 18),
-          title,
-          organisation: domain,
-          description: description || "Open the official source to read the recruitment notice.",
-          url,
-          sourceDomain: domainOf(url),
-          discoveredAt: new Date().toISOString(),
-          status: "discovered",
-          verificationNote: "Search result found on an allow-listed domain. Confirm the original notice, eligibility and dates before relying on it."
-        });
-        discovered++;
-      }
-    } catch (error) {
-      console.error(`Could not search ${domain}:`, error.message);
-    }
-  }
 
-  // Broad private-sector discovery query. Results are marked as leads and must
-  // be checked against the employer's own careers page before publication.
-  try {
-    const query = `private company jobs Assam Guwahati careers hiring ${new Date().getFullYear()}`;
-    const response = await fetch(
-      "https://api.search.brave.com/res/v1/web/search?q=" +
-      encodeURIComponent(query) + "&count=20&freshness=pw",
-      { headers: { "Accept": "application/json", "X-Subscription-Token": API_KEY } }
-    );
-    if (response.ok) {
-      const data = await response.json();
-      for (const result of ((data.web && data.web.results) || [])) {
-        const url = result.url;
-        const domain = domainOf(url);
-        if (!url || !domain || byUrl.has(url)) continue;
-        const title = cleanText(result.title);
-        const description = cleanText(result.description);
-        if (!title) continue;
-        byUrl.set(url, {
+      const xml = await response.text();
+      const items = xml.match(/<item[\s\S]*?<\/item>/gi) || [];
+
+      for (const item of items) {
+        const title = getTag(item, "title");
+        const url = getTag(item, "link");
+        const description = getTag(item, "description");
+        const pubDate = getTag(item, "pubDate");
+
+        if (!title || !url || byUrl.has(url)) continue;
+
+        const job = {
           id: Buffer.from(url).toString("base64url").slice(0, 18),
           title,
-          organisation: domain,
-          description: description || "Search lead: open the employer's own careers page to verify this opportunity.",
+          organisation: "See original recruitment notice",
+          description: description ||
+            "Open the search result and verify the original recruitment notification.",
           url,
-          sourceDomain: domain,
+          sourceDomain: "Google News RSS",
           discoveredAt: new Date().toISOString(),
+          publishedAt: pubDate || null,
           status: "discovered",
-          verificationNote: "Broad private-sector search lead. Confirm the employer identity and locate the same vacancy on the employer's official careers website before relying on it."
-        });
+          verificationNote:
+            "Automatically discovered through free news search. This is an unverified lead, not an official recruitment confirmation. Check the employer's official website for eligibility, dates and application details."
+        };
+
+        byUrl.set(url, job);
         discovered++;
       }
+
+      // Small delay between searches
+      await new Promise(resolve => setTimeout(resolve, 1000));
+
+    } catch (error) {
+      console.error("Discovery error:", term, error.message);
     }
-  } catch (error) {
-    console.error("Could not run broad private-sector search:", error.message);
   }
 
   const merged = [...byUrl.values()]
-    .sort((a, b) => new Date(b.discoveredAt) - new Date(a.discoveredAt))
+    .sort((a, b) =>
+      new Date(b.discoveredAt) - new Date(a.discoveredAt)
+    )
     .slice(0, 500);
+
   writeJobs(merged);
-  console.log(`Discovery finished. Added ${discovered} new result(s).`);
+
+  console.log(`Discovery finished. Added ${discovered} new results.`);
+  return discovered;
 }
 
 app.get("/api/jobs", (req, res) => {
-  const jobs = readJobs().filter(j => j.status !== "hidden");
+  const jobs = readJobs().filter(job => job.status !== "hidden");
+
   res.json({
     jobs,
-    lastChecked: jobs.reduce((latest, j) => !latest || j.discoveredAt > latest ? j.discoveredAt : latest, null),
-    configured: Boolean(API_KEY)
+    lastChecked: jobs.reduce(
+      (latest, job) =>
+        !latest || job.discoveredAt > latest
+          ? job.discoveredAt
+          : latest,
+      null
+    ),
+    configured: true,
+    searchProvider: "Free Google News RSS"
   });
 });
 
-app.get("/api/health", (req, res) => res.json({
-  ok: true,
-  searchConfigured: Boolean(API_KEY),
-  schedule: process.env.UPDATE_CRON || "0 */6 * * *"
-}));
+app.get("/api/health", (req, res) => {
+  res.json({
+    ok: true,
+    searchConfigured: true,
+    searchProvider: "Free Google News RSS",
+    schedule: process.env.UPDATE_CRON || "0 */6 * * *"
+  });
+});
+
+let refreshRunning = false;
 
 app.post("/api/refresh", async (req, res) => {
-  if (!API_KEY) return res.status(503).json({ error: "Add BRAVE_SEARCH_API_KEY to the server environment first." });
-  await discoverJobs();
-  res.json({ ok: true, message: "Search completed." });
+  if (refreshRunning) {
+    return res.status(409).json({
+      error: "A refresh is already running."
+    });
+  }
+
+  refreshRunning = true;
+
+  try {
+    const added = await discoverJobs();
+
+    res.json({
+      ok: true,
+      message: "Free job search completed.",
+      added
+    });
+  } catch (error) {
+    res.status(500).json({
+      error: error.message
+    });
+  } finally {
+    refreshRunning = false;
+  }
 });
 
 const schedule = process.env.UPDATE_CRON || "0 */6 * * *";
-if (cron.validate(schedule)) cron.schedule(schedule, discoverJobs);
-else console.error("Invalid UPDATE_CRON; scheduled search disabled.");
+
+if (cron.validate(schedule)) {
+  cron.schedule(schedule, async () => {
+    if (refreshRunning) return;
+
+    refreshRunning = true;
+    try {
+      await discoverJobs();
+    } catch (error) {
+      console.error("Scheduled refresh failed:", error.message);
+    } finally {
+      refreshRunning = false;
+    }
+  });
+}
 
 app.listen(PORT, async () => {
-  console.log(`Axom Careers running on http://localhost:${PORT}`);
-  if (API_KEY) await discoverJobs();
+  console.log(`Axom Careers running on port ${PORT}`);
+
+  if (!readJobs().length) {
+    refreshRunning = true;
+    try {
+      await discoverJobs();
+    } catch (error) {
+      console.error("Initial discovery failed:", error.message);
+    } finally {
+      refreshRunning = false;
+    }
+  }
 });
