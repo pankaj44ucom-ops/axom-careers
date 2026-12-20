@@ -6,6 +6,7 @@ const cron = require("node-cron");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const pdfParse = require("pdf-parse");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -20,8 +21,6 @@ app.use(express.static(path.join(__dirname, "public")));
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
-
-const CURRENT_YEAR = new Date().getFullYear();
 
 const sources = [
   {
@@ -73,9 +72,7 @@ const sources = [
 
 const recruitmentWords = [
   "recruitment",
-  "advertisement for",
-  "advertisement no",
-  "recruitment notification",
+  "advertisement",
   "vacancy",
   "vacancies",
   "apply online",
@@ -86,32 +83,18 @@ const recruitmentWords = [
   "walk in interview",
   "engagement of",
   "contractual posts",
-  "recruitment of",
   "direct recruitment",
   "online application",
-  "appointment to the post"
-];
-
-const applicationWords = [
-  "apply online",
-  "application invited",
-  "applications invited",
-  "inviting applications",
-  "walk-in interview",
-  "walk in interview",
-  "last date for submission",
-  "online application",
-  "applications are invited"
+  "appointment to the post",
+  "recruitment notification",
+  "career opportunity",
+  "selection for the post"
 ];
 
 const excludedWords = [
-  "transfer",
-  "medical board",
-  "medical verification",
   "answer key",
   "admit card",
   "result",
-  "results",
   "merit list",
   "selected candidates",
   "job chart",
@@ -121,22 +104,17 @@ const excludedWords = [
   "seniority list",
   "tender",
   "quotation",
-  "election",
-  "training",
-  "workshop",
-  "meeting",
-  "holiday",
-  "calendar",
-  "promotion",
-  "pension",
+  "transfer",
+  "medical board",
+  "medical verification",
   "dise mismatch",
   "mismatch candidates",
   "document verification",
   "certificate verification",
-  "verification of documents",
-  "medical examination",
   "joining instructions",
-  "appointment letter"
+  "appointment letter",
+  "promotion",
+  "pension"
 ];
 
 function cleanText(value) {
@@ -148,8 +126,6 @@ function cleanText(value) {
     .replace(/&amp;/gi, "&")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -165,48 +141,24 @@ function isAllowedHost(url, domain) {
   }
 }
 
-function hasOldYear(text) {
-  const years = text.match(/\b20\d{2}\b/g) || [];
-
-  return years.some(year => Number(year) < CURRENT_YEAR);
+function makeId(url) {
+  return crypto
+    .createHash("sha256")
+    .update(url)
+    .digest("hex")
+    .slice(0, 20);
 }
 
-function isRecruitmentLink(title, url) {
-  if (!title || title.length < 8) {
-    return false;
-  }
-
+function isRelevant(title, url) {
   const text = `${title} ${url}`.toLowerCase();
 
-  if (/^[\u0980-\u09FF\s]+$/.test(title)) {
-    return false;
-  }
+  if (!title || title.length < 6) return false;
 
-  // Reject notices explicitly associated with an earlier year
-  if (hasOldYear(text)) {
-    return false;
-  }
-
-  // Reject non-vacancy notices
   if (excludedWords.some(word => text.includes(word))) {
     return false;
   }
 
-  // Require recruitment-related wording
-  if (!recruitmentWords.some(word => text.includes(word))) {
-    return false;
-  }
-
-  // Special recruitment drives often refer to existing candidates.
-  // Accept these only when there is evidence of fresh applications.
-  if (
-    text.includes("special recruitment drive") &&
-    !applicationWords.some(word => text.includes(word))
-  ) {
-    return false;
-  }
-
-  return true;
+  return recruitmentWords.some(word => text.includes(word));
 }
 
 async function fetchPage(url) {
@@ -215,7 +167,7 @@ async function fetchPage(url) {
       redirect: "follow",
       signal: AbortSignal.timeout(18000),
       headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/3.0)",
+        "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/4.0)",
         "Accept": "text/html,application/xhtml+xml"
       }
     });
@@ -224,50 +176,84 @@ async function fetchPage(url) {
       throw new Error(`HTTP ${response.status}`);
     }
 
-    const contentType = response.headers.get("content-type") || "";
+    const type = response.headers.get("content-type") || "";
 
-    if (!contentType.includes("text/html")) {
-      return null;
-    }
+    if (!type.includes("text/html")) return null;
 
     return await response.text();
   } catch (error) {
-    console.log(`Fetch failed: ${url} - ${error.message}`);
+    console.log("Page fetch failed:", url, error.message);
     return null;
   }
 }
 
-function getLinks(html, baseUrl, allowedDomain) {
+async function fetchPdfText(url) {
+  try {
+    const response = await fetch(url, {
+      redirect: "follow",
+      signal: AbortSignal.timeout(25000),
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/4.0)"
+      }
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const type = response.headers.get("content-type") || "";
+    const buffer = Buffer.from(await response.arrayBuffer());
+
+    if (
+      buffer.length === 0 ||
+      buffer.length > 12 * 1024 * 1024
+    ) {
+      throw new Error("PDF is empty or larger than 12 MB");
+    }
+
+    if (
+      !type.toLowerCase().includes("pdf") &&
+      buffer.subarray(0, 5).toString() !== "%PDF-"
+    ) {
+      throw new Error("URL did not return a PDF");
+    }
+
+    const result = await pdfParse(buffer);
+
+    return (result.text || "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  } catch (error) {
+    console.log("PDF extraction failed:", url, error.message);
+    return "";
+  }
+}
+
+function getLinks(html, baseUrl, domain) {
   const links = [];
 
-  const anchorRegex =
+  const regex =
     /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
 
   let match;
 
-  while ((match = anchorRegex.exec(html)) !== null) {
+  while ((match = regex.exec(html)) !== null) {
     const href = match[1].trim();
     const title = cleanText(match[2]);
 
     if (!href || !title) continue;
 
     try {
-      const absoluteUrl = new URL(href, baseUrl).href;
+      const url = new URL(href, baseUrl).href;
 
-      if (!["http:", "https:"].includes(
-        new URL(absoluteUrl).protocol
-      )) {
+      if (!["http:", "https:"].includes(new URL(url).protocol)) {
         continue;
       }
 
-      if (!isAllowedHost(absoluteUrl, allowedDomain)) {
-        continue;
-      }
+      if (!isAllowedHost(url, domain)) continue;
 
-      links.push({
-        title,
-        url: absoluteUrl
-      });
+      links.push({ title, url });
     } catch {
       continue;
     }
@@ -276,56 +262,119 @@ function getLinks(html, baseUrl, allowedDomain) {
   return links;
 }
 
-function makeJobId(url) {
-  return crypto
-    .createHash("sha256")
-    .update(url)
-    .digest("hex")
-    .slice(0, 20);
-}
+function extractField(text, patterns) {
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
 
-function normalizeTitle(title) {
-  return String(title || "")
-    .toLowerCase()
-    .replace(/\.pdf$/i, "")
-    .replace(/\b(pdf|download|view|click here)\b/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-function deduplicateJobs(jobs) {
-  const grouped = new Map();
-
-  for (const job of jobs) {
-    const key =
-      job.sourceDomain + "|" + normalizeTitle(job.title);
-
-    const existing = grouped.get(key);
-
-    if (!existing) {
-      grouped.set(key, job);
-      continue;
-    }
-
-    // Prefer a PDF over an ordinary webpage
-    const existingIsPdf = /\.pdf(?:$|\?)/i.test(existing.url);
-    const currentIsPdf = /\.pdf(?:$|\?)/i.test(job.url);
-
-    if (currentIsPdf && !existingIsPdf) {
-      grouped.set(key, job);
+    if (match && match[1]) {
+      return match[1].trim().slice(0, 350);
     }
   }
 
-  return Array.from(grouped.values());
+  return "Not specified in extracted text";
+}
+
+function extractDetails(text) {
+  if (!text || text.length < 50) {
+    return {
+      pdfRead: false,
+      vacancies: "Not extracted",
+      qualification: "Not extracted",
+      ageLimit: "Not extracted",
+      salary: "Not extracted",
+      applicationStart: "Not extracted",
+      applicationDeadline: "Not extracted"
+    };
+  }
+
+  return {
+    pdfRead: true,
+
+    vacancies: extractField(text, [
+      /(?:total\s+)?(?:number|no\.?)\s+of\s+(?:vacancies|posts)\s*[:\-]?\s*([^.;]{1,150})/i,
+      /(?:vacancies|posts)\s*[:\-]\s*([^.;]{1,150})/i
+    ]),
+
+    qualification: extractField(text, [
+      /(?:educational\s+)?qualifications?\s*[:\-]\s*([^.;]{1,300})/i,
+      /minimum\s+qualification\s*[:\-]\s*([^.;]{1,300})/i
+    ]),
+
+    ageLimit: extractField(text, [
+      /age\s+limit\s*[:\-]?\s*([^.;]{1,180})/i,
+      /age\s+between\s*[:\-]?\s*([^.;]{1,180})/i
+    ]),
+
+    salary: extractField(text, [
+      /(?:pay\s+scale|salary|remuneration|monthly\s+pay)\s*[:\-]?\s*([^.;]{1,180})/i
+    ]),
+
+    applicationStart: extractField(text, [
+      /(?:starting|start)\s+date\s+(?:for\s+)?(?:online\s+)?applications?\s*[:\-]?\s*([^.;]{1,100})/i,
+      /(?:application|online application)\s+(?:starts|start date)\s*[:\-]?\s*([^.;]{1,100})/i
+    ]),
+
+    applicationDeadline: extractField(text, [
+      /(?:last\s+date|closing\s+date|deadline)\s+(?:for\s+)?(?:submission\s+of\s+)?(?:online\s+)?applications?\s*[:\-]?\s*([^.;]{1,120})/i,
+      /applications?\s+must\s+be\s+submitted\s+by\s*[:\-]?\s*([^.;]{1,120})/i
+    ])
+  };
+}
+
+function parseDate(value) {
+  if (!value || value === "Not extracted") return null;
+
+  const match = value.match(
+    /\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})\b/
+  );
+
+  if (match) {
+    const date = new Date(
+      Number(match[3]),
+      Number(match[2]) - 1,
+      Number(match[1])
+    );
+
+    return isNaN(date.getTime()) ? null : date;
+  }
+
+  const monthMatch = value.match(
+    /\b(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})\b/i
+  );
+
+  if (monthMatch) {
+    const date = new Date(
+      `${monthMatch[1]} ${monthMatch[2]} ${monthMatch[3]}`
+    );
+
+    return isNaN(date.getTime()) ? null : date;
+  }
+
+  return null;
+}
+
+function getApplicationStatus(details) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const start = parseDate(details.applicationStart);
+  const deadline = parseDate(details.applicationDeadline);
+
+  if (deadline && deadline < today) return "Closed";
+
+  if (start && start > today) return "Upcoming";
+
+  if (start && deadline && start <= today && deadline >= today) {
+    return "Open";
+  }
+
+  return "Check official notice";
 }
 
 function loadJobs() {
   try {
     if (fs.existsSync(DATA_FILE)) {
-      const data = JSON.parse(
-        fs.readFileSync(DATA_FILE, "utf8")
-      );
-
+      const data = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
       return Array.isArray(data) ? data : [];
     }
   } catch (error) {
@@ -336,25 +385,13 @@ function loadJobs() {
 }
 
 function saveJobs(jobs) {
-  fs.writeFileSync(
-    DATA_FILE,
-    JSON.stringify(jobs, null, 2)
-  );
-}
-
-function saveStatus(status) {
-  fs.writeFileSync(
-    STATUS_FILE,
-    JSON.stringify(status, null, 2)
-  );
+  fs.writeFileSync(DATA_FILE, JSON.stringify(jobs, null, 2));
 }
 
 function loadStatus() {
   try {
     if (fs.existsSync(STATUS_FILE)) {
-      return JSON.parse(
-        fs.readFileSync(STATUS_FILE, "utf8")
-      );
+      return JSON.parse(fs.readFileSync(STATUS_FILE, "utf8"));
     }
   } catch (error) {
     console.log("Could not read status:", error.message);
@@ -369,33 +406,57 @@ function loadStatus() {
   };
 }
 
+function saveStatus(status) {
+  fs.writeFileSync(STATUS_FILE, JSON.stringify(status, null, 2));
+}
+
+function deduplicate(jobs) {
+  const map = new Map();
+
+  for (const job of jobs) {
+    const key =
+      job.sourceDomain + "|" +
+      job.title.toLowerCase()
+        .replace(/\.pdf$/i, "")
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+
+    const previous = map.get(key);
+
+    if (!previous) {
+      map.set(key, job);
+    } else if (
+      /\.pdf(?:$|\?)/i.test(job.url) &&
+      !/\.pdf(?:$|\?)/i.test(previous.url)
+    ) {
+      map.set(key, job);
+    }
+  }
+
+  return Array.from(map.values());
+}
+
 let refreshRunning = false;
 
 async function discoverJobs() {
   if (refreshRunning) {
-    return {
-      message: "A refresh is already running."
-    };
+    return { message: "Refresh already running" };
   }
 
   refreshRunning = true;
 
-  // Re-filter existing records so old unwanted notices disappear
-  const existingJobs = loadJobs().filter(job =>
-    isRecruitmentLink(job.title, job.url)
-  );
-
   const jobsByUrl = new Map(
-    existingJobs.map(job => [job.url, job])
+    loadJobs().map(job => [job.url, job])
   );
 
   let checked = 0;
   let failed = 0;
   let added = 0;
+  let pdfsRead = 0;
 
   try {
     for (const source of sources) {
-      console.log(`Checking ${source.name}`);
+      console.log("Checking:", source.name);
 
       const html = await fetchPage(source.url);
 
@@ -415,53 +476,72 @@ async function discoverJobs() {
       const pagesToCheck = new Map();
 
       for (const link of mainLinks) {
-        const text = `${link.title} ${link.url}`.toLowerCase();
-
-        if (
-          /recruitment|career|vacanc|advertisement|notification|employment/.test(text) &&
-          !excludedWords.some(word => text.includes(word))
-        ) {
+        if (isRelevant(link.title, link.url)) {
           pagesToCheck.set(link.url, link);
         }
       }
 
       const allLinks = [...mainLinks];
 
-      const selectedPages = Array
-        .from(pagesToCheck.values())
-        .slice(0, 5);
-
-      for (const page of selectedPages) {
+      for (
+        const page of Array.from(pagesToCheck.values()).slice(0, 5)
+      ) {
         const pageHtml = await fetchPage(page.url);
 
         if (!pageHtml) continue;
 
         checked++;
 
-        const subLinks = getLinks(
-          pageHtml,
-          page.url,
-          source.domain
+        allLinks.push(
+          ...getLinks(pageHtml, page.url, source.domain)
         );
 
-        allLinks.push(...subLinks);
         allLinks.push(page);
       }
 
+      const seen = new Set();
+
       for (const link of allLinks) {
-        if (!isRecruitmentLink(link.title, link.url)) {
-          continue;
+        if (seen.has(link.url)) continue;
+        seen.add(link.url);
+
+        if (!isRelevant(link.title, link.url)) continue;
+
+        let pdfText = "";
+        let details = {
+          pdfRead: false,
+          vacancies: "Not extracted",
+          qualification: "Not extracted",
+          ageLimit: "Not extracted",
+          salary: "Not extracted",
+          applicationStart: "Not extracted",
+          applicationDeadline: "Not extracted"
+        };
+
+        const isPdf = /\.pdf(?:$|\?)/i.test(link.url);
+
+        if (isPdf) {
+          pdfText = await fetchPdfText(link.url);
+
+          if (pdfText) {
+            pdfsRead++;
+            details = extractDetails(pdfText);
+          }
         }
 
         const job = {
-          id: makeJobId(link.url),
+          id: makeId(link.url),
           title: link.title,
           organisation: source.name,
-          description:
-            "Potential recruitment announcement found on an official website. Open the original notice to verify vacancies, eligibility, salary and application dates.",
+          description: isPdf
+            ? "Official recruitment-related PDF. Extracted details should be checked against the original advertisement."
+            : "Potential recruitment notice found on an official website. Open the notice to verify details.",
           url: link.url,
           sourceDomain: source.domain,
           sourcePage: source.url,
+          documentType: isPdf ? "PDF" : "Webpage",
+          ...details,
+          applicationStatus: getApplicationStatus(details),
           discoveredAt: new Date().toISOString()
         };
 
@@ -473,10 +553,9 @@ async function discoverJobs() {
       }
     }
 
-    let jobs = Array.from(jobsByUrl.values());
-
-    // Remove duplicates and sort newest discoveries first
-    jobs = deduplicateJobs(jobs);
+    const jobs = deduplicate(
+      Array.from(jobsByUrl.values())
+    );
 
     jobs.sort((a, b) =>
       new Date(b.discoveredAt || 0) -
@@ -489,6 +568,7 @@ async function discoverJobs() {
       checked,
       failed,
       added,
+      pdfsRead,
       total: jobs.length,
       lastChecked: new Date().toISOString()
     };
@@ -507,6 +587,7 @@ async function discoverJobs() {
       checked,
       failed,
       added,
+      pdfsRead,
       total: jobsByUrl.size
     };
 
@@ -523,21 +604,18 @@ app.get("/api/jobs", (req, res) => {
     jobs,
     total: jobs.length,
     configured: true,
-    searchProvider: "Direct official website monitoring",
+    searchProvider: "Direct official website monitoring with PDF extraction",
     monitoring: status,
     lastChecked: status.lastChecked
   });
 });
 
 app.get("/api/health", (req, res) => {
-  const status = loadStatus();
-
   res.json({
     ok: true,
-    searchConfigured: true,
-    searchProvider: "Direct official website monitoring",
+    searchProvider: "Official website monitoring with PDF extraction",
     schedule: process.env.UPDATE_CRON || "0 */6 * * *",
-    monitoring: status
+    monitoring: loadStatus()
   });
 });
 
@@ -562,7 +640,7 @@ const schedule = process.env.UPDATE_CRON || "0 */6 * * *";
 cron.schedule(
   cron.validate(schedule) ? schedule : "0 */6 * * *",
   () => {
-    console.log("Scheduled discovery started.");
+    console.log("Scheduled discovery started");
     discoverJobs();
   }
 );
