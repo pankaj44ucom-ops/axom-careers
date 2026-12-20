@@ -21,7 +21,8 @@ if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-// Official Assam recruitment-related websites
+const CURRENT_YEAR = new Date().getFullYear();
+
 const sources = [
   {
     name: "Assam Public Service Commission",
@@ -70,7 +71,6 @@ const sources = [
   }
 ];
 
-// Strong recruitment-related words and phrases
 const recruitmentWords = [
   "recruitment",
   "advertisement for",
@@ -86,15 +86,24 @@ const recruitmentWords = [
   "walk in interview",
   "engagement of",
   "contractual posts",
-  "special recruitment drive",
-  "appointment to the post",
-  "selection for the post",
   "recruitment of",
   "direct recruitment",
-  "online application"
+  "online application",
+  "appointment to the post"
 ];
 
-// Exclude notices that are generally not job openings
+const applicationWords = [
+  "apply online",
+  "application invited",
+  "applications invited",
+  "inviting applications",
+  "walk-in interview",
+  "walk in interview",
+  "last date for submission",
+  "online application",
+  "applications are invited"
+];
+
 const excludedWords = [
   "transfer",
   "medical board",
@@ -119,7 +128,15 @@ const excludedWords = [
   "holiday",
   "calendar",
   "promotion",
-  "pension"
+  "pension",
+  "dise mismatch",
+  "mismatch candidates",
+  "document verification",
+  "certificate verification",
+  "verification of documents",
+  "medical examination",
+  "joining instructions",
+  "appointment letter"
 ];
 
 function cleanText(value) {
@@ -148,26 +165,48 @@ function isAllowedHost(url, domain) {
   }
 }
 
+function hasOldYear(text) {
+  const years = text.match(/\b20\d{2}\b/g) || [];
+
+  return years.some(year => Number(year) < CURRENT_YEAR);
+}
+
 function isRecruitmentLink(title, url) {
-  const text = `${title} ${url}`.toLowerCase();
-
-  // Reject irrelevant notices
-  if (excludedWords.some(word => text.includes(word))) {
-    return false;
-  }
-
-  // Require a meaningful title
   if (!title || title.length < 8) {
     return false;
   }
 
-  // Reject links containing only Assamese/Bengali script and spaces
+  const text = `${title} ${url}`.toLowerCase();
+
   if (/^[\u0980-\u09FF\s]+$/.test(title)) {
     return false;
   }
 
-  // Accept only strong recruitment-related indicators
-  return recruitmentWords.some(word => text.includes(word));
+  // Reject notices explicitly associated with an earlier year
+  if (hasOldYear(text)) {
+    return false;
+  }
+
+  // Reject non-vacancy notices
+  if (excludedWords.some(word => text.includes(word))) {
+    return false;
+  }
+
+  // Require recruitment-related wording
+  if (!recruitmentWords.some(word => text.includes(word))) {
+    return false;
+  }
+
+  // Special recruitment drives often refer to existing candidates.
+  // Accept these only when there is evidence of fresh applications.
+  if (
+    text.includes("special recruitment drive") &&
+    !applicationWords.some(word => text.includes(word))
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 async function fetchPage(url) {
@@ -176,7 +215,7 @@ async function fetchPage(url) {
       redirect: "follow",
       signal: AbortSignal.timeout(18000),
       headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/1.0)",
+        "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/3.0)",
         "Accept": "text/html,application/xhtml+xml"
       }
     });
@@ -200,7 +239,9 @@ async function fetchPage(url) {
 
 function getLinks(html, baseUrl, allowedDomain) {
   const links = [];
-  const anchorRegex = /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+
+  const anchorRegex =
+    /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
 
   let match;
 
@@ -213,7 +254,9 @@ function getLinks(html, baseUrl, allowedDomain) {
     try {
       const absoluteUrl = new URL(href, baseUrl).href;
 
-      if (!["http:", "https:"].includes(new URL(absoluteUrl).protocol)) {
+      if (!["http:", "https:"].includes(
+        new URL(absoluteUrl).protocol
+      )) {
         continue;
       }
 
@@ -241,34 +284,80 @@ function makeJobId(url) {
     .slice(0, 20);
 }
 
+function normalizeTitle(title) {
+  return String(title || "")
+    .toLowerCase()
+    .replace(/\.pdf$/i, "")
+    .replace(/\b(pdf|download|view|click here)\b/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function deduplicateJobs(jobs) {
+  const grouped = new Map();
+
+  for (const job of jobs) {
+    const key =
+      job.sourceDomain + "|" + normalizeTitle(job.title);
+
+    const existing = grouped.get(key);
+
+    if (!existing) {
+      grouped.set(key, job);
+      continue;
+    }
+
+    // Prefer a PDF over an ordinary webpage
+    const existingIsPdf = /\.pdf(?:$|\?)/i.test(existing.url);
+    const currentIsPdf = /\.pdf(?:$|\?)/i.test(job.url);
+
+    if (currentIsPdf && !existingIsPdf) {
+      grouped.set(key, job);
+    }
+  }
+
+  return Array.from(grouped.values());
+}
+
 function loadJobs() {
   try {
     if (fs.existsSync(DATA_FILE)) {
-      const data = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
+      const data = JSON.parse(
+        fs.readFileSync(DATA_FILE, "utf8")
+      );
+
       return Array.isArray(data) ? data : [];
     }
   } catch (error) {
-    console.log("Could not read jobs file:", error.message);
+    console.log("Could not read jobs:", error.message);
   }
 
   return [];
 }
 
 function saveJobs(jobs) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(jobs, null, 2));
+  fs.writeFileSync(
+    DATA_FILE,
+    JSON.stringify(jobs, null, 2)
+  );
 }
 
 function saveStatus(status) {
-  fs.writeFileSync(STATUS_FILE, JSON.stringify(status, null, 2));
+  fs.writeFileSync(
+    STATUS_FILE,
+    JSON.stringify(status, null, 2)
+  );
 }
 
 function loadStatus() {
   try {
     if (fs.existsSync(STATUS_FILE)) {
-      return JSON.parse(fs.readFileSync(STATUS_FILE, "utf8"));
+      return JSON.parse(
+        fs.readFileSync(STATUS_FILE, "utf8")
+      );
     }
   } catch (error) {
-    console.log("Could not read status file:", error.message);
+    console.log("Could not read status:", error.message);
   }
 
   return {
@@ -291,7 +380,11 @@ async function discoverJobs() {
 
   refreshRunning = true;
 
-  const existingJobs = loadJobs();
+  // Re-filter existing records so old unwanted notices disappear
+  const existingJobs = loadJobs().filter(job =>
+    isRecruitmentLink(job.title, job.url)
+  );
+
   const jobsByUrl = new Map(
     existingJobs.map(job => [job.url, job])
   );
@@ -302,7 +395,7 @@ async function discoverJobs() {
 
   try {
     for (const source of sources) {
-      console.log(`Checking: ${source.name}`);
+      console.log(`Checking ${source.name}`);
 
       const html = await fetchPage(source.url);
 
@@ -319,7 +412,6 @@ async function discoverJobs() {
         source.domain
       );
 
-      // Find relevant recruitment pages linked from the main page
       const pagesToCheck = new Map();
 
       for (const link of mainLinks) {
@@ -333,17 +425,16 @@ async function discoverJobs() {
         }
       }
 
-      // Check the main page and a limited number of relevant subpages
       const allLinks = [...mainLinks];
 
-      const selectedPages = Array.from(pagesToCheck.values()).slice(0, 5);
+      const selectedPages = Array
+        .from(pagesToCheck.values())
+        .slice(0, 5);
 
       for (const page of selectedPages) {
         const pageHtml = await fetchPage(page.url);
 
-        if (!pageHtml) {
-          continue;
-        }
+        if (!pageHtml) continue;
 
         checked++;
 
@@ -354,8 +445,6 @@ async function discoverJobs() {
         );
 
         allLinks.push(...subLinks);
-
-        // Also consider the recruitment page itself
         allLinks.push(page);
       }
 
@@ -369,7 +458,7 @@ async function discoverJobs() {
           title: link.title,
           organisation: source.name,
           description:
-            "Recruitment-related notice discovered on the official website. Open the original notice to check post details, eligibility, salary and application dates.",
+            "Potential recruitment announcement found on an official website. Open the original notice to verify vacancies, eligibility, salary and application dates.",
           url: link.url,
           sourceDomain: source.domain,
           sourcePage: source.url,
@@ -377,22 +466,18 @@ async function discoverJobs() {
         };
 
         if (!jobsByUrl.has(link.url)) {
-          jobsByUrl.set(link.url, job);
           added++;
-        } else {
-          // Keep the unique ID stable and update the notice details
-          jobsByUrl.set(link.url, {
-            ...jobsByUrl.get(link.url),
-            title: link.title,
-            organisation: source.name
-          });
         }
+
+        jobsByUrl.set(link.url, job);
       }
     }
 
-    const jobs = Array.from(jobsByUrl.values());
+    let jobs = Array.from(jobsByUrl.values());
 
-    // Newest discovered links first
+    // Remove duplicates and sort newest discoveries first
+    jobs = deduplicateJobs(jobs);
+
     jobs.sort((a, b) =>
       new Date(b.discoveredAt || 0) -
       new Date(a.discoveredAt || 0)
@@ -430,7 +515,6 @@ async function discoverJobs() {
   }
 }
 
-// Get all discovered job notices
 app.get("/api/jobs", (req, res) => {
   const jobs = loadJobs();
   const status = loadStatus();
@@ -445,7 +529,6 @@ app.get("/api/jobs", (req, res) => {
   });
 });
 
-// Health check
 app.get("/api/health", (req, res) => {
   const status = loadStatus();
 
@@ -458,7 +541,6 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Manually refresh official websites
 app.post("/api/refresh", async (req, res) => {
   if (refreshRunning) {
     return res.status(409).json({
@@ -475,26 +557,17 @@ app.post("/api/refresh", async (req, res) => {
   });
 });
 
-// Start scheduled monitoring
 const schedule = process.env.UPDATE_CRON || "0 */6 * * *";
 
-if (cron.validate(schedule)) {
-  cron.schedule(schedule, () => {
-    console.log("Starting scheduled job discovery...");
+cron.schedule(
+  cron.validate(schedule) ? schedule : "0 */6 * * *",
+  () => {
+    console.log("Scheduled discovery started.");
     discoverJobs();
-  });
-} else {
-  console.log("Invalid UPDATE_CRON schedule. Using six-hour schedule.");
+  }
+);
 
-  cron.schedule("0 */6 * * *", () => {
-    discoverJobs();
-  });
-}
-
-// Start server
 app.listen(PORT, () => {
-  console.log(`Axom Careers server running on port ${PORT}`);
-
-  // Run discovery when the server starts
+  console.log(`Axom Careers running on port ${PORT}`);
   discoverJobs();
 });
