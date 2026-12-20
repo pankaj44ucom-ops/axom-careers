@@ -1,9 +1,7 @@
-
 {
   "name": "axom-careers-auto-updater",
   "version": "2.0.0",
   "private": true,
-  "description": "Assam jobs portal with official recruitment monitoring and PDF extraction",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js"
