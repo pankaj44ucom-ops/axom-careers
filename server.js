@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const express = require("express");
@@ -10,7 +9,13 @@ const pdfParse = require("pdf-parse");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const VERSION = "14.0";
+const VERSION = "15.0";
+const BASE_URL = (
+  process.env.SITE_URL ||
+  "https://axom-careers.onrender.com"
+).replace(/\/+$/, "");
+
+const REFRESH_TOKEN = process.env.REFRESH_TOKEN || "";
 
 const DATA_DIR = path.join(__dirname, "data");
 const DATA_FILE = path.join(DATA_DIR, "jobs.json");
@@ -18,13 +23,21 @@ const UPDATES_FILE = path.join(DATA_DIR, "assamcareer-updates.json");
 const UNVERIFIED_FILE = path.join(DATA_DIR, "unverified.json");
 const STATUS_FILE = path.join(DATA_DIR, "status.json");
 
-const REQUEST_TIMEOUT = 14000;
+const REQUEST_TIMEOUT = 16000;
 const MAX_HTML_SIZE = 8 * 1024 * 1024;
 const MAX_PDF_SIZE = 25 * 1024 * 1024;
-const MAX_DETAILS_PER_SOURCE = 6;
+const MAX_DETAILS_PER_SOURCE = 8;
+const MAX_ASSAMCAREER_ARTICLES = 40;
 
-app.use(express.json());
-app.use(express.static(path.join(__dirname, "public")));
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+
+app.use(express.json({ limit: "100kb" }));
+
+app.use(express.static(path.join(__dirname, "public"), {
+  extensions: ["html"],
+  maxAge: "1h"
+}));
 
 const SOURCES = [
   {
@@ -34,7 +47,10 @@ const SOURCES = [
       "https://apsc.nic.in/",
       "https://online.apscrecruitment.in/"
     ],
-    allowedHosts: ["apscrecruitment.in", "apsc.nic.in"]
+    allowedHosts: [
+      "apscrecruitment.in",
+      "apsc.nic.in"
+    ]
   },
   {
     name: "SLPRB Assam",
@@ -54,7 +70,9 @@ const SOURCES = [
   },
   {
     name: "Directorate of Elementary Education Assam",
-    pages: ["https://dee.assam.gov.in/"],
+    pages: [
+      "https://dee.assam.gov.in/"
+    ],
     allowedHosts: ["dee.assam.gov.in"]
   },
   {
@@ -67,7 +85,9 @@ const SOURCES = [
   },
   {
     name: "Gauhati High Court",
-    pages: ["https://ghconline.gov.in/"],
+    pages: [
+      "https://ghconline.gov.in/"
+    ],
     allowedHosts: ["ghconline.gov.in"]
   },
   {
@@ -80,12 +100,16 @@ const SOURCES = [
   },
   {
     name: "Secondary Education Assam",
-    pages: ["https://madhyamik.assam.gov.in/"],
+    pages: [
+      "https://madhyamik.assam.gov.in/"
+    ],
     allowedHosts: ["madhyamik.assam.gov.in"]
   },
   {
     name: "Medical and Health Recruitment Board Assam",
-    pages: ["https://mhrb.assam.gov.in/"],
+    pages: [
+      "https://mhrb.assam.gov.in/"
+    ],
     allowedHosts: ["mhrb.assam.gov.in"]
   }
 ];
@@ -102,45 +126,40 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 
 function readJson(file, fallback) {
   try {
-    return fs.existsSync(file)
-      ? JSON.parse(fs.readFileSync(file, "utf8")) ?? fallback
-      : fallback;
-  } catch (e) {
-    console.error("JSON read error:", path.basename(file), e.message);
+    if (!fs.existsSync(file)) return fallback;
+
+    const parsed = JSON.parse(
+      fs.readFileSync(file, "utf8")
+    );
+
+    return parsed == null ? fallback : parsed;
+
+  } catch (error) {
+    console.error(
+      "Could not read",
+      path.basename(file),
+      error.message
+    );
+
     return fallback;
   }
 }
 
 function readArray(file) {
   const value = readJson(file, []);
+
   return Array.isArray(value) ? value : [];
 }
 
 function writeJson(file, value) {
-  const temp = file + ".tmp";
-  fs.writeFileSync(temp, JSON.stringify(value, null, 2));
+  const temp = `${file}.${process.pid}.tmp`;
+
+  fs.writeFileSync(
+    temp,
+    JSON.stringify(value, null, 2)
+  );
+
   fs.renameSync(temp, file);
-}
-
-let jobs = readArray(DATA_FILE);
-let unverified = readArray(UNVERIFIED_FILE);
-let assamCareerUpdates = readArray(UPDATES_FILE);
-
-let refreshRunning = false;
-
-const savedStatus = readJson(STATUS_FILE, {});
-let lastChecked = savedStatus.lastChecked || null;
-let monitoring = savedStatus.monitoring || {};
-
-function saveAll() {
-  writeJson(DATA_FILE, jobs);
-  writeJson(UPDATES_FILE, assamCareerUpdates);
-  writeJson(UNVERIFIED_FILE, unverified);
-  writeJson(STATUS_FILE, {
-    lastChecked,
-    refreshInProgress: refreshRunning,
-    monitoring
-  });
 }
 
 function makeId(value) {
@@ -156,6 +175,7 @@ function cleanText(value) {
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
     .replace(/<[^>]*>/g, " ")
     .replace(/&nbsp;|&#160;/gi, " ")
     .replace(/&amp;/gi, "&")
@@ -164,10 +184,10 @@ function cleanText(value) {
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&#(\d+);/g, (_, n) =>
-      String.fromCharCode(Number(n))
+      String.fromCodePoint(Number(n))
     )
     .replace(/&#x([\da-f]+);/gi, (_, n) =>
-      String.fromCharCode(parseInt(n, 16))
+      String.fromCodePoint(parseInt(n, 16))
     )
     .replace(/\s+/g, " ")
     .trim();
@@ -176,45 +196,64 @@ function cleanText(value) {
 function isHttpUrl(value) {
   try {
     const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:";
+
+    return (
+      url.protocol === "http:" ||
+      url.protocol === "https:"
+    );
+
+  } catch {
+    return false;
+  }
+}
+
+function allowedHost(url, hosts) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+
+    return hosts.some(item =>
+      host === item ||
+      host.endsWith(`.${item}`)
+    );
+
   } catch {
     return false;
   }
 }
 
 function isPdfUrl(url, type = "") {
-  return /\.pdf(?:$|[?#])/i.test(url) ||
-    /application\/pdf/i.test(type);
-}
-
-function allowedHost(url, hosts) {
-  try {
-    const hostname = new URL(url).hostname.toLowerCase();
-    return hosts.some(host =>
-      hostname === host || hostname.endsWith("." + host)
-    );
-  } catch {
-    return false;
-  }
+  return (
+    /\.pdf(?:$|[?#])/i.test(url) ||
+    /application\/pdf/i.test(type)
+  );
 }
 
 function errorCode(error) {
   if (
     error?.name === "AbortError" ||
     error?.name === "TimeoutError" ||
-    error?.code === 20 ||
     /aborted|timed out/i.test(error?.message || "")
   ) {
     return "ABORT_ERR";
   }
 
-  return error?.cause?.code ||
+  return (
+    error?.cause?.code ||
     error?.code ||
     error?.name ||
-    "UNKNOWN_ERROR";
+    "UNKNOWN_ERROR"
+  );
 }
 
+/* -------------------------------------------------------
+   FETCH PAGE
+------------------------------------------------------- */
+
 async function fetchPage(url) {
+  if (!isHttpUrl(url)) {
+    throw new Error("INVALID_URL");
+  }
+
   const controller = new AbortController();
 
   const timer = setTimeout(
@@ -226,11 +265,14 @@ async function fetchPage(url) {
     const response = await fetch(url, {
       redirect: "follow",
       signal: controller.signal,
+
       headers: {
         "User-Agent":
-          "Mozilla/5.0 (compatible; AxomCareersBot/14.0; +https://axom-careers.onrender.com)",
+          `Mozilla/5.0 (compatible; AxomCareersBot/${VERSION})`,
+
         "Accept":
           "text/html,application/xhtml+xml,application/atom+xml,application/rss+xml,application/pdf,*/*",
+
         "Accept-Language": "en-IN,en;q=0.9"
       }
     });
@@ -257,10 +299,14 @@ async function fetchPage(url) {
     );
 
     if (length > limit) {
+      await response.body?.cancel();
+
       throw new Error("RESPONSE_TOO_LARGE");
     }
 
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const buffer = Buffer.from(
+      await response.arrayBuffer()
+    );
 
     if (buffer.length > limit) {
       throw new Error("RESPONSE_TOO_LARGE");
@@ -271,15 +317,21 @@ async function fetchPage(url) {
       contentType,
       buffer
     };
+
   } finally {
     clearTimeout(timer);
   }
 }
 
-function recruitmentScore(title, body = "") {
-  const text = `${title} ${body}`.toLowerCase();
+/* -------------------------------------------------------
+   RECRUITMENT DETECTION
+------------------------------------------------------- */
 
-  const words = [
+function recruitmentScore(title, body = "") {
+  const text =
+    `${title} ${body}`.toLowerCase();
+
+  const terms = [
     ["recruitment", 3],
     ["advertisement", 3],
     ["vacancy", 3],
@@ -304,19 +356,24 @@ function recruitmentScore(title, body = "") {
     ["career", 1]
   ];
 
-  return words.reduce(
-    (score, [word, points]) =>
-      score + (text.includes(word) ? points : 0),
+  return terms.reduce(
+    (sum, [term, points]) =>
+      sum + (text.includes(term) ? points : 0),
     0
   );
 }
 
 function isRecruitmentCandidate(title, body = "") {
-  const text = `${title} ${body}`.toLowerCase();
+  const text =
+    `${title} ${body}`.toLowerCase();
 
   if (
-    ["e-tender", "tender notice", "quotation notice",
-      "procurement notice"].some(word => text.includes(word))
+    [
+      "e-tender",
+      "tender notice",
+      "quotation notice",
+      "procurement notice"
+    ].some(x => text.includes(x))
   ) {
     return false;
   }
@@ -335,19 +392,29 @@ function extractTitle(html) {
 }
 
 function extractLinks(html, pageUrl, hosts) {
-  const output = [];
+  const results = [];
 
   const regex =
     /<a\b[^>]*href\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
 
   let match;
 
-  while ((match = regex.exec(html)) && output.length < 100) {
+  while (
+    (match = regex.exec(html)) &&
+    results.length < 120
+  ) {
     try {
-      const url = new URL(match[1].trim(), pageUrl).href;
+      const url = new URL(
+        match[1].trim().replace(/&amp;/g, "&"),
+        pageUrl
+      ).href;
+
       const title = cleanText(match[2]);
 
-      if (!isHttpUrl(url) || !allowedHost(url, hosts)) {
+      if (
+        !isHttpUrl(url) ||
+        !allowedHost(url, hosts)
+      ) {
         continue;
       }
 
@@ -358,15 +425,20 @@ function extractLinks(html, pageUrl, hosts) {
         continue;
       }
 
-      output.push({
+      results.push({
         url,
         title: title || "Recruitment notice",
         pdf: isPdfUrl(url)
       });
+
     } catch {}
   }
 
-  return output;
+  return [
+    ...new Map(
+      results.map(x => [x.url, x])
+    ).values()
+  ];
 }
 
 function domainOf(url) {
@@ -378,10 +450,9 @@ function domainOf(url) {
 }
 
 function alreadyHas(list, item) {
-  return list.some(
-    existing =>
-      existing.id === item.id ||
-      existing.url === item.url
+  return list.some(existing =>
+    existing.id === item.id ||
+    existing.url === item.url
   );
 }
 
@@ -395,23 +466,74 @@ function makeNotice(
 ) {
   return {
     id: makeId(documentUrl || pageUrl),
+
     title:
       cleanText(title).slice(0, 250) ||
       "Recruitment notice",
+
     organisation: source,
+
     description:
-      cleanText(body).slice(0, 1600) ||
-      "Open the original notice to check eligibility, dates and application instructions.",
+      cleanText(body).slice(0, 5000) ||
+      "Open the official notification to check eligibility, dates and application instructions.",
+
     url: documentUrl || pageUrl,
-    sourceDomain: domainOf(documentUrl || pageUrl),
+
+    sourceDomain:
+      domainOf(documentUrl || pageUrl),
+
     sourcePage: pageUrl,
+
     dateFound: new Date().toISOString(),
+
     verified: !!verified,
+
     verificationStatus: verified
-      ? "Verified"
-      : "Unverified"
+      ? "Content-screened — confirm official notice"
+      : "Unverified — manual checking required"
   };
 }
+
+/* -------------------------------------------------------
+   DATA STORAGE
+------------------------------------------------------- */
+
+let jobs = readArray(DATA_FILE);
+
+let unverified =
+  readArray(UNVERIFIED_FILE);
+
+let assamCareerUpdates =
+  readArray(UPDATES_FILE);
+
+let refreshRunning = false;
+
+const savedStatus =
+  readJson(STATUS_FILE, {});
+
+let lastChecked =
+  savedStatus.lastChecked || null;
+
+let monitoring =
+  savedStatus.monitoring || {};
+
+function saveAll() {
+  writeJson(DATA_FILE, jobs);
+
+  writeJson(UPDATES_FILE, assamCareerUpdates);
+
+  writeJson(UNVERIFIED_FILE, unverified);
+
+  writeJson(STATUS_FILE, {
+    lastChecked,
+    refreshInProgress: refreshRunning,
+    monitoring
+  });
+}
+
+/* -------------------------------------------------------
+   INSPECT OFFICIAL DOCUMENT
+------------------------------------------------------- */
 
 async function inspectDocument(
   source,
@@ -422,8 +544,11 @@ async function inspectDocument(
   supplied = null
 ) {
   try {
-    const result = supplied || await fetchPage(documentUrl);
-    const sourceInfo = SOURCES.find(s => s.name === source);
+    const result =
+      supplied || await fetchPage(documentUrl);
+
+    const sourceInfo =
+      SOURCES.find(s => s.name === source);
 
     if (
       !sourceInfo ||
@@ -433,52 +558,48 @@ async function inspectDocument(
       return;
     }
 
-    const pdf =
+    const isPdf =
       isPdfUrl(result.url, result.contentType) ||
       result.buffer.subarray(0, 5).toString() === "%PDF-";
 
     let body;
 
-    if (pdf) {
-      body = (await pdfParse(result.buffer)).text || "";
+    if (isPdf) {
+      const parsed = await pdfParse(result.buffer);
+
+      body = parsed.text || "";
+
       stats.pdfsRead++;
+
     } else {
       body = result.buffer.toString("utf8");
     }
 
-    const cleaned = cleanText(body);
+    const text = cleanText(body);
 
-    if (!isRecruitmentCandidate(title, cleaned)) {
+    if (!isRecruitmentCandidate(title, text)) {
       stats.rejected++;
       return;
     }
 
     const hasPost =
-      /\b(post|posts|designation|vacancy|vacancies)\b/i.test(cleaned);
+      /\b(post|posts|designation|vacancy|vacancies)\b/i.test(text);
 
     const hasApply =
-      /apply online|online application|application form|invites applications|last date|walk.in.interview/i.test(cleaned);
+      /apply online|online application|application form|invites applications|last date|walk.in.interview/i.test(text);
 
-    const context =
-      /recruitment|advertisement|vacancy|appointment|engagement/i.test(
-        `${title} ${cleaned}`
-      );
-
-    // A PDF is not automatically verified just because it contains
-    // recruitment keywords. This is only a preliminary content check.
     const verified =
-      pdf &&
-      recruitmentScore(title, cleaned) >= 6 &&
+      isPdf &&
+      recruitmentScore(title, text) >= 6 &&
       hasPost &&
-      hasApply &&
-      context;
+      hasApply;
 
     const item = makeNotice(
       source,
       title,
       pageUrl,
       result.url,
-      cleaned,
+      text,
       verified
     );
 
@@ -487,61 +608,76 @@ async function inspectDocument(
         jobs.unshift(item);
         stats.added++;
       }
-    } else {
-      if (!alreadyHas(unverified, item)) {
-        unverified.unshift(item);
-        stats.unverifiedAdded++;
-      }
+
+    } else if (
+      !alreadyHas(unverified, item) &&
+      !alreadyHas(jobs, item)
+    ) {
+      unverified.unshift(item);
+      stats.unverifiedAdded++;
     }
-  } catch (e) {
+
+  } catch (error) {
     stats.documentErrors++;
+
     stats.errors.push({
       source,
       url: documentUrl,
-      message: `${e.message} | code=${errorCode(e)}`
+      message:
+        `${error.message} | code=${errorCode(error)}`
     });
   }
 }
 
+/* -------------------------------------------------------
+   INSPECT OFFICIAL SOURCES
+------------------------------------------------------- */
+
 async function inspectSource(source, stats) {
   const connected = [];
   const attempts = [];
-  const seen = new Set();
 
-  for (const url of source.pages) {
-    if (seen.has(url)) continue;
-    seen.add(url);
-
+  for (const url of [...new Set(source.pages)]) {
     try {
       const result = await fetchPage(url);
 
-      if (!allowedHost(result.url, source.allowedHosts)) {
-        throw new Error("REDIRECTED_OUTSIDE_OFFICIAL_DOMAIN");
+      if (
+        !allowedHost(result.url, source.allowedHosts)
+      ) {
+        throw new Error(
+          "REDIRECTED_OUTSIDE_OFFICIAL_DOMAIN"
+        );
       }
 
       connected.push(result);
+
       stats.pagesChecked++;
 
       if (connected.length >= 2) break;
-    } catch (e) {
+
+    } catch (error) {
       const failure = {
         source: source.name,
         url,
-        message: `${e.message} | code=${errorCode(e)}`
+        message:
+          `${error.message} | code=${errorCode(error)}`
       };
 
       attempts.push(failure);
+
       stats.connectionAttempts.push(failure);
     }
   }
 
   if (!connected.length) {
     stats.failed++;
+
     stats.sourceResults.push({
       source: source.name,
       status: "Failed",
       attempts
     });
+
     return;
   }
 
@@ -555,7 +691,8 @@ async function inspectSource(source, stats) {
   });
 
   let inspected = 0;
-  const documents = new Set();
+
+  const seen = new Set();
 
   for (const page of connected) {
     const pdf =
@@ -571,13 +708,12 @@ async function inspectSource(source, stats) {
         stats,
         page
       );
+
       continue;
     }
 
-    const html = page.buffer.toString("utf8");
-
     const links = extractLinks(
-      html,
+      page.buffer.toString("utf8"),
       page.url,
       source.allowedHosts
     ).sort(
@@ -586,9 +722,11 @@ async function inspectSource(source, stats) {
 
     for (const link of links) {
       if (inspected >= MAX_DETAILS_PER_SOURCE) break;
-      if (documents.has(link.url)) continue;
 
-      documents.add(link.url);
+      if (seen.has(link.url)) continue;
+
+      seen.add(link.url);
+
       inspected++;
 
       await inspectDocument(
@@ -603,7 +741,7 @@ async function inspectSource(source, stats) {
 }
 
 /* -------------------------------------------------------
-   ASSAMCAREER.COM IMPORTER — VERSION 14
+   ASSAMCAREER.COM IMPORTER
 ------------------------------------------------------- */
 
 function safeDate(value) {
@@ -617,26 +755,34 @@ function safeDate(value) {
 }
 
 function xmlValue(block, tag) {
-  const regex = new RegExp(
-    `<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`,
-    "i"
+  const escaped = tag.replace(
+    /[.*+?^${}()|[\]\\]/g,
+    "\\$&"
   );
 
-  const match = block.match(regex);
+  const match = block.match(
+    new RegExp(
+      `<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}>`,
+      "i"
+    )
+  );
 
   return match
-    ? match[1].replace(/^<!\[CDATA\[|\]\]>$/g, "").trim()
+    ? match[1].replace(
+        /^<!\[CDATA\[|\]\]>$/g,
+        ""
+      ).trim()
     : "";
 }
 
 function xmlLink(block) {
-  const matches = [
+  const tags = [
     ...block.matchAll(
       /<link\b([^>]*)>([\s\S]*?)<\/link>/gi
     )
   ];
 
-  for (const match of matches) {
+  for (const match of tags) {
     const href = match[1].match(
       /\bhref=["']([^"']+)["']/i
     );
@@ -645,84 +791,125 @@ function xmlLink(block) {
       /\brel=["']([^"']+)["']/i
     );
 
-    if (href && (!rel || /alternate/i.test(rel[1]))) {
+    if (
+      href &&
+      (!rel || /alternate/i.test(rel[1]))
+    ) {
       return href[1];
     }
 
     const value = cleanText(match[2]);
+
     if (value) return value;
   }
 
-  const match = block.match(
+  const atom = block.match(
     /<link\b[^>]*href=["']([^"']+)["']/i
   );
 
-  return match ? match[1] : "";
+  return atom ? atom[1] : "";
 }
 
 function isIndividualArticle(url) {
   try {
     const parsed = new URL(url);
-    const pathname = parsed.pathname.toLowerCase();
 
-    if (!allowedHost(parsed.href, ["assamcareer.com"])) {
-      return false;
-    }
+    const p = parsed.pathname.toLowerCase();
 
-    // Only accept Blogger article URLs such as:
-    // /2026/11/example-recruitment.html
+    return (
+      allowedHost(parsed.href, ["assamcareer.com"]) &&
+      !/\/(search|label|p|archive)\//.test(p) &&
+      /^\/\d{4}\/\d{2}\/[^/]+\.html$/.test(p)
+    );
 
-    if (
-      pathname.includes("/search/") ||
-      pathname.includes("/label/") ||
-      pathname.includes("/p/") ||
-      pathname.includes("/archive/") ||
-      pathname === "/"
-    ) {
-      return false;
-    }
-
-    return /^\/\d{4}\/\d{2}\/[^/]+\.html$/.test(pathname);
   } catch {
     return false;
   }
 }
 
 function classifyUpdate(title) {
-  const text = title.toLowerCase();
+  const t = title.toLowerCase();
 
-  if (/admit|call letter|hall ticket/.test(text)) {
+  if (/admit|call letter|hall ticket/.test(t)) {
     return "Admit Cards";
   }
 
-  if (/result|merit list|selection list|score card/.test(text)) {
+  if (/result|merit list|selection list|score card/.test(t)) {
     return "Results";
   }
 
-  if (/admission|entrance|counselling/.test(text)) {
+  if (/admission|entrance|counselling/.test(t)) {
     return "Admissions";
   }
 
-  if (/scholarship|stipend|fellowship/.test(text)) {
+  if (/scholarship|stipend|fellowship/.test(t)) {
     return "Scholarships";
   }
 
-  if (/exam|routine|syllabus|answer key/.test(text)) {
+  if (/exam|routine|syllabus|answer key/.test(t)) {
     return "Exams";
   }
 
-  if (/recruitment|vacancy|vacancies|job|posts|hiring|career|appointment/.test(text)) {
+  if (/recruitment|vacancy|vacancies|job|posts|hiring|career|appointment/.test(t)) {
     return "Jobs";
   }
 
   return "Other Updates";
 }
 
+/* -------------------------------------------------------
+   EXTRACT FEED ITEMS
+------------------------------------------------------- */
+
+function extractFeedItems(xml) {
+  const blocks = [
+    ...xml.matchAll(
+      /<(item|entry)\b[^>]*>([\s\S]*?)<\/\1>/gi
+    )
+  ].map(x => x[2]);
+
+  return blocks.map(block => {
+    const title =
+      cleanText(xmlValue(block, "title"));
+
+    const url = xmlLink(block);
+
+    const published =
+      xmlValue(block, "pubDate") ||
+      xmlValue(block, "published") ||
+      xmlValue(block, "updated");
+
+    const summary =
+      xmlValue(block, "description") ||
+      xmlValue(block, "summary") ||
+      xmlValue(block, "content:encoded") ||
+      xmlValue(block, "content");
+
+    return {
+      title,
+      url,
+      publishedAt: safeDate(published),
+      summary: cleanText(summary).slice(0, 1200)
+    };
+
+  }).filter(post =>
+    post.title.length >= 10 &&
+    isIndividualArticle(post.url)
+  );
+}
+
+/* -------------------------------------------------------
+   EXTRACT PUBLICATION DATE
+------------------------------------------------------- */
+
 function extractPublishedDate(html) {
   const patterns = [
     /<meta[^>]+(?:property|name)=["']article:published_time["'][^>]+content=["']([^"']+)["']/i,
+
     /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']article:published_time["']/i,
+
     /"datePublished"\s*:\s*"([^"]+)"/i,
+
     /<time[^>]+datetime=["']([^"']+)["']/i
   ];
 
@@ -730,29 +917,34 @@ function extractPublishedDate(html) {
     const match = html.match(pattern);
 
     if (match) {
-      const date = safeDate(cleanText(match[1]));
+      const date = safeDate(match[1]);
+
       if (date) return date;
     }
   }
 
-  // No date is invented when the article does not provide one.
   return null;
 }
+
+/* -------------------------------------------------------
+   EXTRACT ARTICLE SUMMARY
+------------------------------------------------------- */
 
 function extractArticleSummary(html) {
   let content = "";
 
-  // Prefer the article body rather than navigation and sidebars.
   const patterns = [
     /<div\b[^>]*class=["'][^"']*post-body[^"']*["'][^>]*>([\s\S]*?)<\/div>\s*<\/div>/i,
+
     /<article\b[^>]*>([\s\S]*?)<\/article>/i,
+
     /<main\b[^>]*>([\s\S]*?)<\/main>/i
   ];
 
   for (const pattern of patterns) {
     const match = html.match(pattern);
 
-    if (match && match[1] && match[1].length > 150) {
+    if (match?.[1]?.length > 150) {
       content = match[1];
       break;
     }
@@ -773,7 +965,8 @@ function extractArticleSummary(html) {
   if (text.length < 80) return "";
 
   const sentences =
-    text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text];
+    text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ||
+    [text];
 
   let summary = "";
 
@@ -782,69 +975,59 @@ function extractArticleSummary(html) {
 
     if (part.length < 20) continue;
 
-    if ((summary + " " + part).length > 900) break;
+    if (
+      (summary + " " + part).length > 1000
+    ) {
+      break;
+    }
 
-    summary += (summary ? " " : "") + part;
+    summary +=
+      (summary ? " " : "") + part;
 
-    if (summary.length >= 450) break;
+    if (summary.length >= 650) break;
   }
 
-  return summary.slice(0, 900);
+  return summary.slice(0, 1000);
 }
 
-function extractFeedItems(xml) {
-  const blocks = [
-    ...xml.matchAll(/<(item|entry)\b[^>]*>([\s\S]*?)<\/\1>/gi)
-  ].map(match => match[2]);
-
-  return blocks.map(block => {
-    const title = cleanText(xmlValue(block, "title"));
-    const url = xmlLink(block);
-
-    const published =
-      xmlValue(block, "pubDate") ||
-      xmlValue(block, "published") ||
-      xmlValue(block, "updated");
-
-    const summaryRaw =
-      xmlValue(block, "description") ||
-      xmlValue(block, "summary") ||
-      xmlValue(block, "content:encoded") ||
-      xmlValue(block, "content");
-
-    return {
-      title,
-      url,
-      publishedAt: safeDate(published),
-      summary: cleanText(summaryRaw).slice(0, 900)
-    };
-  }).filter(post =>
-    post.title &&
-    post.title.length >= 12 &&
-    isIndividualArticle(post.url)
-  );
-}
+/* -------------------------------------------------------
+   SAVE ASSAMCAREER UPDATE
+------------------------------------------------------- */
 
 function saveAssamCareerItem(post, stats) {
   const item = {
     id: makeId(post.url),
+
     title: post.title.slice(0, 250),
+
     organisation: "AssamCareer.com",
+
     category: classifyUpdate(post.title),
-    description: post.summary ||
-      "A career update was listed by AssamCareer.com. Check the original source and responsible organisation for complete details.",
+
+    description:
+      post.summary ||
+      "A career update was listed by AssamCareer.com. Check the original article and responsible organisation for complete details.",
+
     url: post.url,
+
     sourceDomain: "www.assamcareer.com",
+
     sourcePage: ASSAMCAREER_LATEST,
+
     publishedAt: post.publishedAt || null,
+
     dateFound: new Date().toISOString(),
+
     verified: false,
+
     verificationStatus:
       "Source update — verify details with the official notification"
   };
 
   const index = assamCareerUpdates.findIndex(
-    old => old.url === item.url || old.id === item.id
+    old =>
+      old.url === item.url ||
+      old.id === item.id
   );
 
   if (index >= 0) {
@@ -853,21 +1036,36 @@ function saveAssamCareerItem(post, stats) {
     assamCareerUpdates[index] = {
       ...old,
       ...item,
+
       publishedAt:
-        item.publishedAt || old.publishedAt || null,
-      dateFound: old.dateFound || item.dateFound
+        item.publishedAt ||
+        old.publishedAt ||
+        null,
+
+      dateFound:
+        old.dateFound ||
+        item.dateFound
     };
+
   } else {
     assamCareerUpdates.unshift(item);
+
     stats.assamCareerAdded++;
   }
 }
+
+/* -------------------------------------------------------
+   INSPECT ASSAMCAREER ARTICLE
+------------------------------------------------------- */
 
 async function inspectAssamCareerArticle(post, stats) {
   try {
     const result = await fetchPage(post.url);
 
-    if (!allowedHost(result.url, ["assamcareer.com"])) {
+    if (
+      !allowedHost(result.url, ["assamcareer.com"]) ||
+      !isIndividualArticle(result.url)
+    ) {
       stats.rejected++;
       return;
     }
@@ -879,55 +1077,72 @@ async function inspectAssamCareerArticle(post, stats) {
       html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
 
     let title = titleMatch
-      ? cleanText(titleMatch[1]).replace(/\s*[-|].*$/, "").trim()
+      ? cleanText(titleMatch[1])
+          .replace(/\s*[-|].*$/, "")
+          .trim()
       : post.title;
 
-    if (!title || title.length < 12) {
+    if (title.length < 10) {
       title = post.title;
     }
-
-    const summary = extractArticleSummary(html);
-
-    const publishedAt =
-      extractPublishedDate(html) ||
-      post.publishedAt ||
-      null;
 
     saveAssamCareerItem({
       title,
       url: post.url,
-      summary,
-      publishedAt
+
+      summary:
+        extractArticleSummary(html) ||
+        post.summary,
+
+      publishedAt:
+        extractPublishedDate(html) ||
+        post.publishedAt ||
+        null
+
     }, stats);
-  } catch (e) {
+
+  } catch (error) {
     stats.documentErrors++;
 
     stats.errors.push({
       source: "AssamCareer.com",
       url: post.url,
-      message: `${e.message} | code=${errorCode(e)}`
+
+      message:
+        `${error.message} | code=${errorCode(error)}`
     });
   }
 }
 
+/* -------------------------------------------------------
+   FETCH ASSAMCAREER UPDATES
+------------------------------------------------------- */
+
 async function fetchAssamCareerUpdates(stats) {
   const errors = [];
+
   let posts = [];
 
-  // First attempt: Blogger RSS and Atom feeds.
   for (const feedUrl of ASSAMCAREER_FEEDS) {
     try {
       const result = await fetchPage(feedUrl);
 
-      if (!allowedHost(result.url, ["assamcareer.com"])) {
-        throw new Error("Feed redirected outside AssamCareer.com");
+      if (
+        !allowedHost(result.url, ["assamcareer.com"])
+      ) {
+        throw new Error(
+          "Feed redirected outside AssamCareer.com"
+        );
       }
 
-      const xml = result.buffer.toString("utf8");
-      const found = extractFeedItems(xml);
+      const found = extractFeedItems(
+        result.buffer.toString("utf8")
+      );
 
       if (!found.length) {
-        throw new Error("No valid individual article links found");
+        throw new Error(
+          "No valid individual article links found"
+        );
       }
 
       posts = found;
@@ -935,26 +1150,32 @@ async function fetchAssamCareerUpdates(stats) {
       stats.assamCareer = {
         status: "Connected",
         method: "Blogger feed",
-        imported: found.length,
+        discovered: found.length,
         url: feedUrl
       };
 
       break;
-    } catch (e) {
+
+    } catch (error) {
       errors.push(
-        `${feedUrl}: ${e.message} (${errorCode(e)})`
+        `${feedUrl}: ${error.message} (${errorCode(error)})`
       );
     }
   }
 
-  // Fallback: inspect the public Latest Updates page.
+  /* Fallback to Latest Updates page */
+
   if (!posts.length) {
     try {
-      const result = await fetchPage(ASSAMCAREER_LATEST);
+      const result = await fetchPage(
+        ASSAMCAREER_LATEST
+      );
 
-      if (!allowedHost(result.url, ["assamcareer.com"])) {
+      if (
+        !allowedHost(result.url, ["assamcareer.com"])
+      ) {
         throw new Error(
-          "Latest Updates page redirected outside AssamCareer.com"
+          "Latest page redirected outside AssamCareer.com"
         );
       }
 
@@ -964,9 +1185,13 @@ async function fetchAssamCareerUpdates(stats) {
         /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
 
       const seen = new Set();
+
       let match;
 
-      while ((match = regex.exec(html)) && posts.length < 40) {
+      while (
+        (match = regex.exec(html)) &&
+        posts.length < MAX_ASSAMCAREER_ARTICLES
+      ) {
         try {
           const url = new URL(
             match[1].replace(/&amp;/g, "&"),
@@ -976,8 +1201,7 @@ async function fetchAssamCareerUpdates(stats) {
           const title = cleanText(match[2]);
 
           if (
-            !title ||
-            title.length < 12 ||
+            title.length < 10 ||
             !isIndividualArticle(url) ||
             seen.has(url)
           ) {
@@ -992,25 +1216,29 @@ async function fetchAssamCareerUpdates(stats) {
             summary: "",
             publishedAt: null
           });
+
         } catch {}
       }
 
       if (!posts.length) {
-        throw new Error("No individual article links found");
+        throw new Error(
+          "No individual article links found"
+        );
       }
 
       stats.assamCareer = {
         status: "Connected",
-        method: "Latest Updates page — individual articles",
-        imported: posts.length,
-        errors
+        method: "Latest Updates page",
+        discovered: posts.length
       };
-    } catch (e) {
+
+    } catch (error) {
       stats.assamCareer = {
         status: "Failed",
+
         errors: [
           ...errors,
-          `${e.message} (${errorCode(e)})`
+          `${error.message} (${errorCode(error)})`
         ]
       };
 
@@ -1018,29 +1246,30 @@ async function fetchAssamCareerUpdates(stats) {
     }
   }
 
-  // Inspect the actual articles to obtain their titles,
-  // available publication dates and short summaries.
-  for (const post of posts.slice(0, 40)) {
+  for (
+    const post of posts.slice(
+      0,
+      MAX_ASSAMCAREER_ARTICLES
+    )
+  ) {
     await inspectAssamCareerArticle(post, stats);
   }
 
-  // Remove category/search/navigation pages from old stored records.
-  assamCareerUpdates = assamCareerUpdates.filter(
-    item => isIndividualArticle(item.url)
-  );
-
-  // Remove duplicate records.
-  assamCareerUpdates = Array.from(
-    new Map(
-      assamCareerUpdates.map(item => [
-        item.url || item.id,
-        item
-      ])
+  assamCareerUpdates = [
+    ...new Map(
+      assamCareerUpdates
+        .filter(x => isIndividualArticle(x.url))
+        .map(x => [x.url, x])
     ).values()
-  ).slice(0, 1000);
+  ].slice(0, 1000);
 
   if (stats.assamCareer.status === "Connected") {
-    stats.assamCareer.articlesInspected = posts.length;
+    stats.assamCareer.articlesInspected =
+      Math.min(
+        posts.length,
+        MAX_ASSAMCAREER_ARTICLES
+      );
+
     stats.assamCareer.errors = errors;
   }
 }
@@ -1064,72 +1293,81 @@ async function discoverJobs() {
     failed: 0,
     pagesChecked: 0,
     added: 0,
+
     verified: jobs.length,
-    unverified: 0,
+    unverified: unverified.length,
+
     unverifiedAdded: 0,
     rejected: 0,
     pdfsRead: 0,
     documentErrors: 0,
+
     assamCareerAdded: 0,
-    assamCareer: { status: "Pending" },
+
+    assamCareer: {
+      status: "Pending"
+    },
+
     errors: [],
     connectionAttempts: [],
     sourceResults: []
   };
 
   monitoring = stats;
+
   saveAll();
 
-  console.log(`Axom Careers ${VERSION}: scan started`);
+  console.log(
+    `Axom Careers ${VERSION}: scan started`
+  );
 
   try {
     for (const source of SOURCES) {
       try {
         await inspectSource(source, stats);
-      } catch (e) {
+
+      } catch (error) {
         stats.failed++;
 
         stats.errors.push({
           source: source.name,
-          message: `${e.message} | code=${errorCode(e)}`
+
+          message:
+            `${error.message} | code=${errorCode(error)}`
         });
       }
 
       monitoring = stats;
+
       saveAll();
     }
 
     await fetchAssamCareerUpdates(stats);
 
-    unverified = Array.from(
-      new Map(
-        unverified.map(item => [
-          item.url || item.id,
-          item
-        ])
+    jobs = [
+      ...new Map(
+        jobs.map(x => [x.url || x.id, x])
       ).values()
-    ).slice(0, 1000);
+    ].slice(0, 1000);
 
-    jobs = Array.from(
-      new Map(
-        jobs.map(item => [
-          item.url || item.id,
-          item
-        ])
+    unverified = [
+      ...new Map(
+        unverified.map(x => [x.url || x.id, x])
       ).values()
-    ).slice(0, 1000);
+    ].slice(0, 1000);
 
     stats.verified = jobs.length;
     stats.unverified = unverified.length;
 
     lastChecked = new Date().toISOString();
+
     monitoring = stats;
 
     saveAll();
 
     console.log(
       `Scan complete: ${stats.checked} official sources connected; ` +
-      `${stats.added} verified jobs; ` +
+      `${stats.added} verified-screened notices; ` +
       `${stats.assamCareerAdded} AssamCareer updates added.`
     );
 
@@ -1138,22 +1376,26 @@ async function discoverJobs() {
       completed: true,
       monitoring: stats
     };
-  } catch (e) {
+
+  } catch (error) {
     stats.errors.push({
       source: "Scan",
-      message: e.message
+      message: error.message
     });
 
     monitoring = stats;
+
     saveAll();
 
     return {
       started: true,
       completed: false,
-      error: e.message
+      error: error.message
     };
+
   } finally {
     refreshRunning = false;
+
     saveAll();
   }
 }
@@ -1161,12 +1403,6 @@ async function discoverJobs() {
 /* -------------------------------------------------------
    API ROUTES
 ------------------------------------------------------- */
-
-app.get("/", (req, res) => {
-  res.sendFile(
-    path.join(__dirname, "public", "index.html")
-  );
-});
 
 app.get("/api/jobs", (req, res) => {
   res.json({
@@ -1209,46 +1445,6 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-function startRefresh(req, res) {
-  if (refreshRunning) {
-    return res.json({
-      status: "already_running",
-      message: "A refresh is already in progress."
-    });
-  }
-
-  discoverJobs().catch(e =>
-    console.error("Refresh error:", e)
-  );
-
-  return res.json({
-    status: "started",
-    message: "Axom Careers scan has started."
-  });
-}
-
-app.get("/api/refresh", startRefresh);
-app.post("/api/refresh", startRefresh);
-
-app.get("/api/sources", (req, res) => {
-  res.json({
-    total: SOURCES.length + 1,
-    sources: [
-      ...SOURCES.map(source => ({
-        name: source.name,
-        pages: source.pages
-      })),
-      {
-        name: "AssamCareer.com",
-        pages: [
-          ...ASSAMCAREER_FEEDS,
-          ASSAMCAREER_LATEST
-        ]
-      }
-    ]
-  });
-});
-
 app.get("/api/status", (req, res) => {
   res.json({
     status: "running",
@@ -1259,6 +1455,62 @@ app.get("/api/status", (req, res) => {
   });
 });
 
+app.get("/api/sources", (req, res) => {
+  res.json({
+    total: SOURCES.length + 1,
+
+    sources: [
+      ...SOURCES.map(source => ({
+        name: source.name,
+        pages: source.pages
+      })),
+
+      {
+        name: "AssamCareer.com",
+
+        pages: [
+          ...ASSAMCAREER_FEEDS,
+          ASSAMCAREER_LATEST
+        ]
+      }
+    ]
+  });
+});
+
+/* -------------------------------------------------------
+   MANUAL REFRESH
+------------------------------------------------------- */
+
+function startRefresh(req, res) {
+  if (
+    REFRESH_TOKEN &&
+    req.get("x-refresh-token") !== REFRESH_TOKEN
+  ) {
+    return res.status(401).json({
+      status: "unauthorized",
+      message: "Refresh token required."
+    });
+  }
+
+  if (refreshRunning) {
+    return res.json({
+      status: "already_running",
+      message: "A refresh is already in progress."
+    });
+  }
+
+  discoverJobs().catch(error =>
+    console.error("Refresh error:", error)
+  );
+
+  return res.json({
+    status: "started",
+    message: "Axom Careers scan has started."
+  });
+}
+
+app.post("/api/refresh", startRefresh);
+
 /* -------------------------------------------------------
    HTML PAGE HELPERS
 ------------------------------------------------------- */
@@ -1266,68 +1518,195 @@ app.get("/api/status", (req, res) => {
 function htmlEscape(value) {
   return String(value ?? "").replace(
     /[&<>"']/g,
-    character => ({
+
+    c => ({
       "&": "&amp;",
       "<": "&lt;",
       ">": "&gt;",
       '"': "&quot;",
       "'": "&#39;"
-    })[character]
+    })[c]
   );
 }
 
-function pageShell(title, description, body, route = "/") {
-  const safeTitle = htmlEscape(title);
-  const safeDescription = htmlEscape(description);
-  const canonical =
-    "https://axom-careers.onrender.com" +
-    htmlEscape(route);
+function pageShell(
+  title,
+  description,
+  body,
+  route = "/"
+) {
+  const canonical = `${BASE_URL}${route}`;
 
   return `<!doctype html>
 <html lang="en">
 <head>
+
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="${safeDescription}">
-<meta name="robots" content="index,follow">
-<link rel="canonical" href="${canonical}">
-<title>${safeTitle} | Axom Careers</title>
+
+<meta name="viewport"
+content="width=device-width,initial-scale=1">
+
+<meta name="description"
+content="${htmlEscape(description)}">
+
+<meta name="robots"
+content="index,follow">
+
+<link rel="canonical"
+href="${htmlEscape(canonical)}">
+
+<meta property="og:type"
+content="article">
+
+<meta property="og:title"
+content="${htmlEscape(title)} | Axom Careers">
+
+<meta property="og:description"
+content="${htmlEscape(description)}">
+
+<meta property="og:url"
+content="${htmlEscape(canonical)}">
+
+<title>${htmlEscape(title)} | Axom Careers</title>
+
 <style>
-body{margin:0;background:#f5f8f5;color:#1c2b22;font:16px/1.7 system-ui,Arial}
-.wrap{max-width:850px;margin:auto;padding:24px 18px}
-header,footer{background:#0c402e;color:#fff;padding:16px}
-header a,footer a{color:#f4d48b;text-decoration:none}
-.paper{background:white;border:1px solid #e0e9e1;border-radius:16px;padding:clamp(20px,5vw,42px);margin:24px 0}
-h1{line-height:1.2;font-size:clamp(28px,5vw,42px)}
-h2{margin-top:28px}
-p,li{color:#53645a}
-.meta{font-size:13px;color:#718078}
-.btn{display:inline-block;background:#126746;color:white;padding:10px 15px;border-radius:8px;text-decoration:none;font-weight:700}
-.small{font-size:13px;color:#718078}
-.back{display:inline-block;margin:14px 0}
+
+*{
+box-sizing:border-box
+}
+
+body{
+margin:0;
+background:#f4f8f5;
+color:#1b2c22;
+font:16px/1.7 system-ui,Arial,sans-serif
+}
+
+header,footer{
+background:#0c402e;
+color:#fff;
+padding:15px 18px
+}
+
+header a,footer a{
+color:#f4d48b;
+text-decoration:none;
+margin-right:12px
+}
+
+.wrap{
+max-width:900px;
+margin:auto;
+padding:20px 16px
+}
+
+.paper{
+background:#fff;
+border:1px solid #e0e9e1;
+border-radius:15px;
+padding:clamp(20px,5vw,42px);
+margin:18px 0;
+overflow-wrap:anywhere
+}
+
+h1{
+font-size:clamp(27px,5vw,40px);
+line-height:1.2;
+color:#153d2c
+}
+
+h2{
+margin-top:28px;
+color:#174a35
+}
+
+p,li{
+color:#53645a
+}
+
+.meta,.small{
+font-size:13px;
+color:#718078
+}
+
+.btn{
+display:inline-block;
+background:#126746;
+color:#fff;
+padding:10px 15px;
+border-radius:8px;
+text-decoration:none;
+font-weight:700
+}
+
+.back{
+display:inline-block;
+margin:8px 0 18px;
+color:#126746;
+text-decoration:none
+}
+
+.notice{
+padding:12px;
+background:#f2f7f3;
+border-left:4px solid #21845a;
+border-radius:5px
+}
+
 </style>
+
 </head>
+
 <body>
+
 <header>
-<div class="wrap">
-<a href="/"><strong>অ Axom Careers</strong></a>
-　<a href="/">Home</a>
-　<a href="/about">About</a>
-　<a href="/contact">Contact</a>
-</div>
-</header>
-<main class="wrap">
-<article class="paper">${body}</article>
-</main>
-<footer>
-<div class="wrap">
-Axom Careers · Independent Assam career information portal<br>
-<a href="/privacy-policy">Privacy</a> ·
-<a href="/disclaimer">Disclaimer</a> ·
-<a href="/terms">Terms</a> ·
+
+<div class="wrap" style="padding:0">
+
+<a href="/">
+<strong>অ Axom Careers</strong>
+</a>
+
+<a href="/">Home</a>
+
+<a href="/about">About</a>
+
 <a href="/contact">Contact</a>
+
 </div>
+
+</header>
+
+<main class="wrap">
+
+<article class="paper">
+
+${body}
+
+</article>
+
+</main>
+
+<footer>
+
+<div class="wrap" style="padding:0">
+
+Axom Careers · Independent Assam career information portal
+
+<br>
+
+<a href="/privacy-policy">Privacy</a>
+
+<a href="/disclaimer">Disclaimer</a>
+
+<a href="/terms">Terms</a>
+
+<a href="/contact">Contact</a>
+
+</div>
+
 </footer>
+
 </body>
 </html>`;
 }
@@ -1344,47 +1723,157 @@ function sendInfoPage(
   );
 }
 
+function formatDate(value) {
+  if (!value) {
+    return "Date not provided by source";
+  }
+
+  const date = new Date(value);
+
+  return Number.isNaN(date.getTime())
+    ? "Date not provided by source"
+    : date.toLocaleDateString(
+        "en-IN",
+        {
+          day: "numeric",
+          month: "long",
+          year: "numeric"
+        }
+      );
+}
+
 /* -------------------------------------------------------
    INDIVIDUAL NOTICE PAGES
 ------------------------------------------------------- */
 
 app.get("/notice/:id", (req, res) => {
-  const item = jobs.find(
-    notice => notice.id === req.params.id
-  );
+  const item =
+    jobs.find(x => x.id === req.params.id) ||
+    unverified.find(x => x.id === req.params.id);
 
   if (!item) {
     return res.status(404).send(
       pageShell(
         "Notice not found",
-        "This notice is no longer available.",
-        '<h1>Notice not found</h1><p>Please browse the latest notices.</p><a class="btn" href="/">Back to Axom Careers</a>',
+        "This notice is unavailable.",
+
+        `<h1>Notice not found</h1>
+        <p>Please browse the latest notices.</p>
+        <a class="btn" href="/">Back to Axom Careers</a>`,
+
         req.path
       )
     );
   }
-
-  const title = item.title || "Recruitment notice";
 
   const description = (
     item.description ||
     "Read the recruitment information and verify it with the official notification."
   ).slice(0, 155);
 
+  const details =
+    item.description ||
+    "The source document did not provide readable text. Open the official notice for full details.";
+
+  const status = item.verified
+    ? "Content-screened"
+    : "Unverified — check carefully";
+
   const body = `
-<a class="back" href="/">← Back to Axom Careers</a>
-<p class="meta">Official-source recruitment notice · ${htmlEscape(item.organisation || "Recruiting organisation")}</p>
-<h1>${htmlEscape(title)}</h1>
+
+<a class="back" href="/">
+← Back to Axom Careers
+</a>
+
+<p class="meta">
+
+${htmlEscape(item.organisation || "Recruiting organisation")}
+
+·
+
+${htmlEscape(status)}
+
+</p>
+
+<h1>
+${htmlEscape(item.title || "Recruitment notice")}
+</h1>
+
+<p class="meta">
+
+Found:
+
+${htmlEscape(formatDate(item.dateFound))}
+
+</p>
+
+<div class="notice">
+
+<strong>Important:</strong>
+
+This is an automatically collected listing. It is not a guarantee that applications are currently open. Always confirm details in the official notification.
+
+</div>
+
 <h2>Recruitment information</h2>
-<p>${htmlEscape(item.description || "The available source document did not provide readable text. Open the original notice for full details.")}</p>
-<h2>Before applying</h2>
-<p>Check the original notification for post names, vacancies, qualifications, age limit, salary, application fee, important dates and selection process. Details can change, so rely on the latest official notice.</p>
-<p class="small">This page presents extracted information from a monitored official source. Please read the complete official notification before applying.</p>
-<p><a class="btn" href="${htmlEscape(item.url)}" target="_blank" rel="noopener noreferrer">Open official notification ↗</a></p>
-<p class="small">Source: ${htmlEscape(item.sourceDomain || item.organisation || "Official website")}</p>`;
+
+<p>${htmlEscape(details)}</p>
+
+<h2>Details applicants should confirm</h2>
+
+<ul>
+
+<li>Post name and number of vacancies</li>
+
+<li>Educational qualification and experience</li>
+
+<li>Age limit and applicable relaxations</li>
+
+<li>Pay scale or salary</li>
+
+<li>Application fee and selection process</li>
+
+<li>Opening date and last date</li>
+
+<li>Application method and required documents</li>
+
+</ul>
+
+<p class="small">
+
+Source page:
+
+${htmlEscape(item.sourcePage || item.sourceDomain || "")}
+
+</p>
+
+<p>
+
+<a class="btn"
+href="${htmlEscape(item.url)}"
+target="_blank"
+rel="noopener noreferrer">
+
+View official notification ↗
+
+</a>
+
+</p>
+
+<p class="small">
+
+Axom Careers is independent and is not affiliated with the recruiting organisation.
+
+</p>
+`;
 
   res.type("html").send(
-    pageShell(title, description, body, req.path)
+    pageShell(
+      item.title,
+      description,
+      body,
+      req.path
+    )
   );
 });
 
@@ -1394,148 +1883,321 @@ app.get("/notice/:id", (req, res) => {
 
 app.get("/updates/:id", (req, res) => {
   const item = assamCareerUpdates.find(
-    update => update.id === req.params.id
+    x => x.id === req.params.id
   );
 
   if (!item) {
     return res.status(404).send(
       pageShell(
         "Update not found",
-        "This update is no longer available.",
-        '<h1>Update not found</h1><p>This update may have been removed. Please browse the latest updates.</p><a class="btn" href="/">Back to Axom Careers</a>',
+        "This update is unavailable.",
+
+        `<h1>Update not found</h1>
+        <p>Please browse the latest updates.</p>
+        <a class="btn" href="/">Back to Axom Careers</a>`,
+
         req.path
       )
     );
   }
-
-  const title = item.title || "Career update";
 
   const description = (
     item.description ||
     "Read this Assam career and education update."
   ).slice(0, 155);
 
-  const published = item.publishedAt
-    ? new Date(item.publishedAt).toLocaleDateString(
-        "en-IN",
-        {
-          day: "numeric",
-          month: "long",
-          year: "numeric"
-        }
-      )
-    : "Date not provided by source";
-
   const body = `
-<a class="back" href="/">← Back to latest updates</a>
-<p class="meta">${htmlEscape(item.category || "Career update")} · Source: AssamCareer.com</p>
-<h1>${htmlEscape(title)}</h1>
-<p class="meta">Published: ${htmlEscape(published)}</p>
-<h2>About this update</h2>
-<p>${htmlEscape(item.description || "A new update was listed by AssamCareer.com. The source preview did not provide a detailed description.")}</p>
-<h2>Important information for readers</h2>
-<p>Check the original article and the responsible organisation's official notification for vacancy details, eligibility, application dates, fees and instructions.</p>
-<p class="small">This is an independently prepared summary based on the available source information. Axom Careers has not independently verified this update and does not reproduce the complete original article.</p>
-<p><a class="btn" href="${htmlEscape(item.url)}" target="_blank" rel="noopener noreferrer">Open source information ↗</a></p>
-<p class="small">Source: AssamCareer.com · ${htmlEscape(item.sourceDomain || "www.assamcareer.com")}</p>`;
+
+<a class="back" href="/">
+← Back to latest updates
+</a>
+
+<p class="meta">
+
+${htmlEscape(item.category || "Career update")}
+
+· Source: AssamCareer.com
+
+</p>
+
+<h1>
+${htmlEscape(item.title)}
+</h1>
+
+<p class="meta">
+
+Published:
+
+${htmlEscape(formatDate(item.publishedAt))}
+
+</p>
+
+<h2>Summary of this update</h2>
+
+<p>
+${htmlEscape(
+  item.description ||
+  "The source preview did not provide a detailed summary."
+)}
+</p>
+
+<h2>What readers should check</h2>
+
+<p>
+For recruitment, admission, examination or scholarship matters, confirm the exact details with the responsible organisation. Check eligibility, dates, fees, required documents and application instructions before taking action.
+</p>
+
+<p class="notice">
+
+This page contains an independently presented summary, not the complete original article. Details have not been independently verified by Axom Careers.
+
+</p>
+
+<p>
+
+<a class="btn"
+href="${htmlEscape(item.url)}"
+target="_blank"
+rel="noopener noreferrer">
+
+View original source ↗
+
+</a>
+
+</p>
+
+<p class="small">
+
+Source: AssamCareer.com
+
+</p>
+`;
 
   res.type("html").send(
-    pageShell(title, description, body, req.path)
+    pageShell(
+      item.title,
+      description,
+      body,
+      req.path
+    )
   );
 });
 
 /* -------------------------------------------------------
-   ABOUT, CONTACT AND POLICY PAGES
+   ABOUT PAGE
 ------------------------------------------------------- */
 
-app.get("/about", (req, res) =>
+app.get("/about", (req, res) => {
   sendInfoPage(
     res,
+
     "About Axom Careers",
+
     "Learn about Axom Careers, an independent portal sharing Assam job and education updates.",
+
     `<h1>About Axom Careers</h1>
-<p>Axom Careers is an independent information portal created to help people discover employment, recruitment, admit card, result, admission, examination and scholarship updates relevant to Assam.</p>
-<p>We organise publicly available information into readable summaries and link readers to the relevant source or official notification so they can verify details before taking action.</p>
+
+<p>
+Axom Careers is an independent information portal helping readers discover employment, recruitment, admit card, result, admission, examination and scholarship updates relevant to Assam.
+</p>
+
+<p>
+We organise publicly available information into readable summaries and identify the source so readers can verify details before taking action.
+</p>
+
 <h2>Our approach</h2>
+
 <ul>
-<li>Present information in clear, accessible language.</li>
+
+<li>Present information in clear language.</li>
+
 <li>Identify the source of each update.</li>
-<li>Distinguish source listings from independently verified official notices.</li>
+
+<li>Distinguish source listings from content-screened notices.</li>
+
 <li>Encourage applicants to confirm eligibility, dates, fees and instructions with the responsible organisation.</li>
+
 </ul>
-<p>Axom Careers is not a government website and is not affiliated with any government department, recruitment board or AssamCareer.com.</p>`,
+
+<p>
+Axom Careers is not a government website and is not affiliated with any government department, recruitment board or AssamCareer.com.
+</p>`,
+
     "/about"
-  )
-);
-
-app.get("/contact", (req, res) =>
-  sendInfoPage(
-    res,
-    "Contact Axom Careers",
-    "Contact Axom Careers by email for corrections, broken links, source attribution or general feedback.",
-    `<h1>Contact Axom Careers</h1>
-<p>For corrections, broken links, source attribution or general feedback, please contact the website administrator by email.</p>
-<p><strong>Email:</strong> <a href="mailto:pankaj44ucom@gmail.com">pankaj44ucom@gmail.com</a></p>
-<p>If you report an update, include its page title and source URL so it can be identified accurately.</p>`,
-    "/contact"
-  )
-);
-
-app.get("/privacy-policy", (req, res) =>
-  sendInfoPage(
-    res,
-    "Privacy Policy",
-    "Privacy information for visitors to Axom Careers.",
-    `<h1>Privacy Policy</h1>
-<p>This page explains, in general terms, how Axom Careers handles visitor information. The site owner should review and update this policy to match the services actually enabled on the website.</p>
-<h2>Information and server logs</h2>
-<p>The hosting provider may process technical information such as IP address, browser type, request time and error logs to operate, secure and troubleshoot the website. Axom Careers does not currently ask visitors to create accounts or submit sensitive personal information.</p>
-<h2>Cookies and advertising</h2>
-<p>Third-party services, including analytics or advertising providers, may use cookies or similar technologies if those services are added. If Google AdSense is enabled, Google and its partners may use cookies to serve, measure and personalise ads subject to visitor settings and applicable Google policies.</p>
-<h2>External websites</h2>
-<p>Links to external websites are provided for reference. Their privacy practices are controlled by those websites, not Axom Careers.</p>
-<h2>Policy updates</h2>
-<p>This policy may be updated when website features change. The latest version will be published on this page.</p>
-<p><strong>Before enabling AdSense:</strong> the owner must verify this policy against Google's current requirements and add any required consent or cookie controls for visitors' locations.</p>`,
-    "/privacy-policy"
-  )
-);
-
-app.get("/disclaimer", (req, res) =>
-  sendInfoPage(
-    res,
-    "Disclaimer",
-    "Important information about the accuracy and use of listings on Axom Careers.",
-    `<h1>Disclaimer</h1>
-<p>Axom Careers is an independent information portal. It is not owned, operated, authorised or endorsed by the Government of Assam, the Government of India, any recruitment board, educational institution or third-party source mentioned on this website.</p>
-<p>Information is collected from public webpages and source listings and may be incomplete, delayed or changed by the original publisher. A listing on Axom Careers is not confirmation that a vacancy, examination, admission or application is currently open.</p>
-<p>Readers must verify the original notification, eligibility, age limits, fees, dates, vacancies and application instructions with the responsible organisation before applying or making decisions.</p>
-<p>Axom Careers is not responsible for changes, errors, omissions or decisions made based on information on this website. External links lead to websites operated by others.</p>`,
-    "/disclaimer"
-  )
-);
-
-app.get("/terms", (req, res) =>
-  sendInfoPage(
-    res,
-    "Terms and Conditions",
-    "Terms for using Axom Careers.",
-    `<h1>Terms and Conditions</h1>
-<p>By using Axom Careers, visitors agree to use the information for lawful, personal and informational purposes.</p>
-<h2>Use of information</h2>
-<p>Visitors should independently verify all important details with the original publisher or responsible organisation. Axom Careers does not guarantee the completeness, accuracy or continued availability of third-party information.</p>
-<h2>External links</h2>
-<p>External websites are outside our control. Visiting them is at the visitor's discretion and subject to their terms and policies.</p>
-<h2>Website availability</h2>
-<p>We may update, suspend or change website features without notice. Free hosting services may experience downtime or temporary data loss.</p>
-<h2>Changes</h2>
-<p>These terms may be updated as the website develops. Continued use after changes are published constitutes acceptance of the updated terms.</p>`,
-    "/terms"
-  )
-);
+  );
+});
 
 /* -------------------------------------------------------
-   ROBOTS AND SITEMAP
+   CONTACT PAGE
+------------------------------------------------------- */
+
+app.get("/contact", (req, res) => {
+  sendInfoPage(
+    res,
+
+    "Contact Axom Careers",
+
+    "Contact Axom Careers for corrections, broken links, source attribution or feedback.",
+
+    `<h1>Contact Axom Careers</h1>
+
+<p>
+For corrections, broken links, source attribution or general feedback, contact the website administrator.
+</p>
+
+<p>
+<strong>Email:</strong>
+
+<a href="mailto:pankaj44ucom@gmail.com">
+pankaj44ucom@gmail.com
+</a>
+
+</p>
+
+<p>
+Please include the page title and source URL when reporting an issue.
+</p>`,
+
+    "/contact"
+  );
+});
+
+/* -------------------------------------------------------
+   PRIVACY POLICY
+------------------------------------------------------- */
+
+app.get("/privacy-policy", (req, res) => {
+  sendInfoPage(
+    res,
+
+    "Privacy Policy",
+
+    "Privacy information for visitors to Axom Careers.",
+
+    `<h1>Privacy Policy</h1>
+
+<p>
+This policy describes general data practices for Axom Careers. The site owner must keep it accurate as services are added or changed.
+</p>
+
+<h2>Server logs</h2>
+
+<p>
+The hosting provider may process technical information such as IP address, browser type, request time and error logs to operate, secure and troubleshoot the website.
+</p>
+
+<h2>Cookies and advertising</h2>
+
+<p>
+Third-party analytics or advertising services may use cookies or similar technologies if enabled. If Google AdSense is added, Google and its partners may use cookies to serve and measure advertisements subject to their policies and visitor settings. Required consent notices must be implemented where applicable.
+</p>
+
+<h2>External websites</h2>
+
+<p>
+External links are operated by third parties and are subject to their own privacy policies.
+</p>
+
+<h2>Contact</h2>
+
+<p>
+For privacy questions, email:
+
+<a href="mailto:pankaj44ucom@gmail.com">
+pankaj44ucom@gmail.com
+</a>.
+</p>
+
+<p class="small">
+Review this policy against the actual services, cookies, analytics, advertising and consent tools used on the live website before applying for AdSense.
+</p>`,
+
+    "/privacy-policy"
+  );
+});
+
+/* -------------------------------------------------------
+   DISCLAIMER
+------------------------------------------------------- */
+
+app.get("/disclaimer", (req, res) => {
+  sendInfoPage(
+    res,
+
+    "Disclaimer",
+
+    "Important information about the accuracy and use of listings on Axom Careers.",
+
+    `<h1>Disclaimer</h1>
+
+<p>
+Axom Careers is an independent information portal. It is not owned, operated, authorised or endorsed by the Government of Assam, the Government of India, any recruitment board, educational institution or third-party source mentioned here.
+</p>
+
+<p>
+Information is collected from public webpages and source listings and may be incomplete, delayed or changed by the original publisher. A listing is not confirmation that a vacancy, examination, admission or application is currently open.
+</p>
+
+<p>
+Readers must verify the original notification, eligibility, age limits, fees, dates, vacancies and instructions with the responsible organisation before applying or making decisions.
+</p>
+
+<p>
+Axom Careers does not guarantee completeness or accuracy and is not responsible for decisions made based on the information presented.
+</p>`,
+
+    "/disclaimer"
+  );
+});
+
+/* -------------------------------------------------------
+   TERMS AND CONDITIONS
+------------------------------------------------------- */
+
+app.get("/terms", (req, res) => {
+  sendInfoPage(
+    res,
+
+    "Terms and Conditions",
+
+    "Terms for using Axom Careers.",
+
+    `<h1>Terms and Conditions</h1>
+
+<p>
+By using Axom Careers, visitors agree to use the information for lawful, personal and informational purposes.
+</p>
+
+<h2>Use of information</h2>
+
+<p>
+Visitors should independently verify important details with the original publisher or responsible organisation. Axom Careers does not guarantee the completeness, accuracy or continued availability of third-party information.
+</p>
+
+<h2>External links</h2>
+
+<p>
+External websites are outside our control and are subject to their own terms.
+</p>
+
+<h2>Availability</h2>
+
+<p>
+We may update, suspend or change website features without notice. Free hosting services may experience downtime or temporary data loss.
+</p>
+
+<h2>Changes</h2>
+
+<p>
+These terms may be updated as the website develops.
+</p>`,
+
+    "/terms"
+  );
+});
+
+/* -------------------------------------------------------
+   ROBOTS.TXT
 ------------------------------------------------------- */
 
 app.get("/robots.txt", (req, res) => {
@@ -1543,9 +2205,15 @@ app.get("/robots.txt", (req, res) => {
     "User-agent: *\n" +
     "Allow: /\n" +
     "Disallow: /api/\n" +
-    "Sitemap: https://axom-careers.onrender.com/sitemap.xml\n"
+    "Sitemap: " +
+    BASE_URL +
+    "/sitemap.xml\n"
   );
 });
+
+/* -------------------------------------------------------
+   SITEMAP.XML
+------------------------------------------------------- */
 
 app.get("/sitemap.xml", (req, res) => {
   const urls = [
@@ -1555,37 +2223,77 @@ app.get("/sitemap.xml", (req, res) => {
     "/privacy-policy",
     "/disclaimer",
     "/terms",
-    ...jobs.map(item =>
-      `/notice/${encodeURIComponent(item.id)}`
+
+    ...jobs.map(x =>
+      `/notice/${encodeURIComponent(x.id)}`
     ),
-    ...assamCareerUpdates.map(item =>
-      `/updates/${encodeURIComponent(item.id)}`
+
+    ...unverified.map(x =>
+      `/notice/${encodeURIComponent(x.id)}`
+    ),
+
+    ...assamCareerUpdates.map(x =>
+      `/updates/${encodeURIComponent(x.id)}`
     )
   ];
+
+  const unique = [...new Set(urls)];
 
   const xml =
     `<?xml version="1.0" encoding="UTF-8"?>` +
     `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
-    urls.map(url =>
-      `<url><loc>https://axom-careers.onrender.com${htmlEscape(url)}</loc></url>`
+
+    unique.map(route =>
+      `<url><loc>${htmlEscape(BASE_URL + route)}</loc></url>`
     ).join("") +
+
     `</urlset>`;
 
   res.type("application/xml").send(xml);
 });
 
 /* -------------------------------------------------------
-   ERROR HANDLER AND SERVER START
+   404 HANDLER
 ------------------------------------------------------- */
 
-app.use((err, req, res, next) => {
-  console.error("Server error:", err);
+app.use((req, res) => {
+  res.status(404).type("html").send(
+    pageShell(
+      "Page not found",
+      "The requested page could not be found.",
+
+      `<h1>Page not found</h1>
+
+      <p>The page may have moved or been removed.</p>
+
+      <a class="btn" href="/">
+      Return to Axom Careers
+      </a>`,
+
+      req.path
+    )
+  );
+});
+
+/* -------------------------------------------------------
+   ERROR HANDLER
+------------------------------------------------------- */
+
+app.use((error, req, res, next) => {
+  console.error("Server error:", error);
+
+  if (res.headersSent) {
+    return next(error);
+  }
 
   res.status(500).json({
-    error: "Internal server error",
-    message: err.message
+    error: "Internal server error"
   });
 });
+
+/* -------------------------------------------------------
+   START SERVER
+------------------------------------------------------- */
 
 app.listen(PORT, () => {
   console.log(
@@ -1594,17 +2302,23 @@ app.listen(PORT, () => {
 
   setTimeout(() => {
     if (!refreshRunning) {
-      discoverJobs().catch(e =>
-        console.error("Initial scan error:", e)
+      discoverJobs().catch(error =>
+        console.error("Initial scan error:", error)
       );
     }
   }, 15000);
 });
 
-cron.schedule("0 */3 * * *", () => {
-  console.log("Scheduled three-hour scan started");
+/* -------------------------------------------------------
+   AUTOMATIC SCAN EVERY THREE HOURS
+------------------------------------------------------- */
 
-  discoverJobs().catch(e =>
-    console.error("Scheduled scan error:", e)
+cron.schedule("0 */3 * * *", () => {
+  console.log(
+    "Scheduled three-hour scan started"
+  );
+
+  discoverJobs().catch(error =>
+    console.error("Scheduled scan error:", error)
   );
 });
