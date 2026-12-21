@@ -13,7 +13,7 @@ const PORT = process.env.PORT || 3000;
 const BASE_URL = (process.env.BASE_URL || "https://axom-careers.onrender.com").replace(/\/$/, "");
 const BRAVE_API_KEY = process.env.BRAVE_SEARCH_API_KEY || "";
 const REFRESH_TOKEN = process.env.REFRESH_TOKEN || "";
-const VERSION = "21.0";
+const VERSION = "22.0";
 
 const DATA_DIR = path.join(__dirname, "data");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -73,13 +73,22 @@ const SOURCES = [
   }
 ];
 
+/*
+ * Version 22.0:
+ * The homepage is the primary AssamCareer discovery source.
+ * RSS and Atom feeds are fallback sources only.
+ */
+const ASSAMCAREER_HOME = "https://www.assamcareer.com/";
 const ASSAMCAREER_FEEDS = [
   "https://www.assamcareer.com/feeds/posts/default?alt=rss&max-results=100",
   "https://www.assamcareer.com/feeds/posts/default?alt=atom&max-results=100"
 ];
 
-const ASSAMCAREER_LATEST = "https://www.assamcareer.com/p/latest-updates.html";
-const ASSAMCAREER_HOSTS = ["assamcareer.com", "blogspot.com", "blogger.com"];
+const ASSAMCAREER_HOSTS = [
+  "assamcareer.com",
+  "blogspot.com",
+  "blogger.com"
+];
 
 const RECRUITMENT_WORDS = [
   "recruitment", "advertisement", "vacancy", "vacancies",
@@ -294,15 +303,13 @@ async function requestWithRetry(url, timeoutMs) {
         redirect: "manual",
         signal: controller.signal,
         headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/21.0; +https://axom-careers.onrender.com)",
+          "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/22.0; +https://axom-careers.onrender.com)",
           "Accept": "text/html,application/pdf,application/xml,text/xml,application/atom+xml,application/rss+xml,*/*",
           "Accept-Language": "en-IN,en;q=0.9"
         }
       });
 
-      if (
-        [408, 425, 429, 500, 502, 503, 504].includes(response.status)
-      ) {
+      if ([408, 425, 429, 500, 502, 503, 504].includes(response.status)) {
         const temporaryError = new Error(`Temporary HTTP ${response.status}`);
         temporaryError.retryable = true;
         throw temporaryError;
@@ -979,7 +986,7 @@ async function scanOfficialSources() {
   };
 }
 
-/* AssamCareer feed handling */
+/* AssamCareer import system - Version 22.0 */
 
 function decodeXML(value = "") {
   return String(value)
@@ -1029,64 +1036,6 @@ function extractFeedLink(block) {
   return cleanText(decodeXML(preferred[0].replace(/<\/?link[^>]*>/gi, "")));
 }
 
-function parseFeed(xml) {
-  const items = [];
-  const blocks = xml.match(/<(?:item|entry)\b[\s\S]*?<\/(?:item|entry)>/gi) || [];
-
-  for (const block of blocks) {
-    const title = xmlTag(block, ["title"]);
-    const description = xmlTag(block, [
-      "description",
-      "summary",
-      "content",
-      "encoded"
-    ]);
-
-    const published = xmlTag(block, [
-      "pubDate",
-      "published",
-      "updated",
-      "date"
-    ]);
-
-    let url = xmlTag(block, ["link"]);
-
-    if (!url) url = extractFeedLink(block);
-
-    const safe = safeURL(url);
-
-    if (!safe || !hostAllowed(safe, ASSAMCAREER_HOSTS)) continue;
-    if (!isAssamCareerArticle(safe, title)) continue;
-
-    const date = parseDate(published);
-
-    if (date && date.getTime() < Date.now() - 550 * 86400000) continue;
-
-    if (!isRecruitmentUpdate(title, description)) continue;
-
-    items.push({
-      id: makeId(safe),
-      title: title || "Assam recruitment update",
-      originalTitle: title || "Assam recruitment update",
-      organisation: "AssamCareer.com",
-      category: "Jobs",
-      description: summaryFromText(description, 1000),
-      originalDescription: summaryFromText(description, 1500),
-      url: safe,
-      sourceDomain: new URL(safe).hostname,
-      publishedDate: published,
-      dateFound: new Date().toISOString(),
-      sourceType: "Secondary source",
-      feedEligible: true,
-      verified: false,
-      verificationStatus:
-        "Independent recruitment update. This is a secondary source, not official verification."
-    });
-  }
-
-  return items;
-}
-
 function parseDate(value) {
   if (!value) return null;
 
@@ -1122,8 +1071,6 @@ function isAssamCareerArticle(url, title = "") {
   }
 }
 
-/* Recruitment filtering uses the ORIGINAL feed information.
-   Enriched webpage footers and menus cannot disqualify an article. */
 function isRecruitmentUpdate(title, description = "") {
   const combined = `${title} ${description}`.toLowerCase();
 
@@ -1162,6 +1109,63 @@ function isRecruitmentUpdate(title, description = "") {
   return positive.some(word => combined.includes(word));
 }
 
+function parseFeed(xml) {
+  const items = [];
+  const blocks = xml.match(/<(?:item|entry)\b[\s\S]*?<\/(?:item|entry)>/gi) || [];
+
+  for (const block of blocks) {
+    const title = xmlTag(block, ["title"]);
+    const description = xmlTag(block, [
+      "description",
+      "summary",
+      "content",
+      "encoded"
+    ]);
+
+    const published = xmlTag(block, [
+      "pubDate",
+      "published",
+      "updated",
+      "date"
+    ]);
+
+    let url = xmlTag(block, ["link"]);
+
+    if (!url) url = extractFeedLink(block);
+
+    const safe = safeURL(url);
+
+    if (!safe || !hostAllowed(safe, ASSAMCAREER_HOSTS)) continue;
+    if (!isAssamCareerArticle(safe, title)) continue;
+
+    const date = parseDate(published);
+
+    if (date && date.getTime() < Date.now() - 550 * 86400000) continue;
+    if (!isRecruitmentUpdate(title, description)) continue;
+
+    items.push({
+      id: makeId(safe),
+      title: title || "Assam recruitment update",
+      originalTitle: title || "Assam recruitment update",
+      organisation: "AssamCareer.com",
+      category: "Jobs",
+      description: summaryFromText(description, 1000),
+      originalDescription: summaryFromText(description, 1500),
+      url: safe,
+      sourceDomain: new URL(safe).hostname,
+      publishedDate: published,
+      dateFound: new Date().toISOString(),
+      sourceType: "Secondary source",
+      feedEligible: true,
+      verified: false,
+      verificationStatus:
+        "Independent recruitment update. This is a secondary source, not official verification."
+    });
+  }
+
+  return items;
+}
+
 function isValidStoredUpdate(item) {
   if (!item || !item.url || !safeURL(item.url)) return false;
 
@@ -1175,6 +1179,48 @@ function isValidStoredUpdate(item) {
 
   return item.feedEligible === true ||
     isRecruitmentUpdate(originalTitle, originalDescription);
+}
+
+/*
+ * Extract genuine individual recruitment article links from the
+ * AssamCareer homepage. Generic pages and non-recruitment links
+ * are excluded.
+ */
+function parseAssamCareerHomepage(html, pageURL) {
+  const links = extractLinks(html, pageURL);
+  const items = [];
+  const seen = new Set();
+
+  for (const link of links) {
+    if (!isAssamCareerArticle(link.url, link.text)) continue;
+    if (!link.text || link.text.length < 5) continue;
+    if (!isRecruitmentUpdate(link.text, "")) continue;
+    if (seen.has(link.url)) continue;
+
+    seen.add(link.url);
+
+    items.push({
+      id: makeId(link.url),
+      title: link.text.slice(0, 180),
+      originalTitle: link.text.slice(0, 180),
+      organisation: "AssamCareer.com",
+      category: "Jobs",
+      description:
+        "Recruitment update discovered from the AssamCareer homepage. Check the official recruiting authority notification for complete details.",
+      originalDescription: "",
+      url: link.url,
+      sourceDomain: new URL(link.url).hostname,
+      publishedDate: "",
+      dateFound: new Date().toISOString(),
+      sourceType: "Secondary source",
+      feedEligible: true,
+      verified: false,
+      verificationStatus:
+        "Discovered from AssamCareer.com. This is a secondary source, not independent official verification."
+    });
+  }
+
+  return items;
 }
 
 async function enrichAssamCareerArticle(item) {
@@ -1207,22 +1253,29 @@ async function enrichAssamCareerArticle(item) {
     const heading = extractArticleHeading(page.text);
     const pageTitle = extractPageTitle(page.text);
 
-    // Never replace a useful feed title with a generic website title.
     const candidateTitle = heading || pageTitle;
+
     const title = candidateTitle &&
       isRecruitmentUpdate(candidateTitle, item.originalDescription || "")
       ? candidateTitle
       : (item.originalTitle || item.title);
 
+    /*
+     * Use the article's own text when there is no useful feed
+     * description. This avoids saving only the generic homepage text.
+     */
+    const originalDescription = item.originalDescription || "";
+    const usefulOriginalDescription =
+      originalDescription.length > 80 ? originalDescription : "";
+
+    const descriptionText = usefulOriginalDescription || text;
+
     return {
       ...item,
       title,
       originalTitle: item.originalTitle || item.title,
-      originalDescription: item.originalDescription || item.description,
-      description: summaryFromText(
-        item.originalDescription || item.description || text,
-        1000
-      ),
+      originalDescription: usefulOriginalDescription,
+      description: summaryFromText(descriptionText, 1000),
       postName: details.postName || item.postName || "",
       vacancies: details.vacancies || item.vacancies || "",
       qualification: details.qualification || item.qualification || "",
@@ -1250,7 +1303,6 @@ async function enrichAssamCareerArticle(item) {
       describeFetchError(error)
     );
 
-    // Preserve the valid feed record even when its page cannot be opened.
     return {
       ...item,
       feedEligible: true,
@@ -1273,7 +1325,6 @@ function mergeUpdate(oldItem, newItem) {
     }
   }
 
-  // Preserve original feed evidence for future filtering.
   merged.originalTitle =
     oldItem.originalTitle || newItem.originalTitle || oldItem.title || newItem.title;
 
@@ -1294,6 +1345,7 @@ function mergeUpdate(oldItem, newItem) {
 
 async function importAssamCareer() {
   const existing = loadUpdates();
+
   const known = new Set(
     existing
       .filter(item => item && item.url)
@@ -1303,87 +1355,106 @@ async function importAssamCareer() {
   const found = [];
   const errors = [];
 
-  for (const feedURL of ASSAMCAREER_FEEDS) {
-    try {
-      const response = await fetchPage(feedURL, {
-        allowedHosts: ASSAMCAREER_HOSTS,
-        maxBytes: 4 * 1024 * 1024
-      });
+  let discoveredFromHomepage = 0;
+  let discoveredFromFeed = 0;
+  let homepageWorked = false;
 
-      const parsedItems = parseFeed(response.text);
+  /*
+   * STEP 1: Check the homepage first.
+   * This avoids depending on the currently problematic feed redirects.
+   */
+  try {
+    const homepage = await fetchPage(ASSAMCAREER_HOME, {
+      allowedHosts: ASSAMCAREER_HOSTS,
+      maxBytes: 5 * 1024 * 1024,
+      timeoutMs: 20000
+    });
 
-      for (const item of parsedItems) {
-        if (!known.has(item.url)) {
+    homepageWorked = true;
+
+    const homepageItems = parseAssamCareerHomepage(
+      homepage.text,
+      homepage.url
+    );
+
+    for (const item of homepageItems) {
+      if (known.has(item.url)) continue;
+
+      found.push(item);
+      known.add(item.url);
+      discoveredFromHomepage++;
+    }
+
+    console.log(
+      `AssamCareer homepage checked; recruitment articles found: ${homepageItems.length}; new articles: ${discoveredFromHomepage}`
+    );
+  } catch (error) {
+    const message = describeFetchError(error);
+
+    errors.push({
+      url: ASSAMCAREER_HOME,
+      error: message
+    });
+
+    console.warn("AssamCareer homepage error:", message);
+  }
+
+  /*
+   * STEP 2: Use RSS/Atom only when the homepage could not be
+   * accessed or did not reveal any new recruitment articles.
+   *
+   * Redirects remain restricted to the approved domains.
+   * Google domains are deliberately NOT trusted.
+   */
+  if (!homepageWorked || found.length === 0) {
+    for (const feedURL of ASSAMCAREER_FEEDS) {
+      try {
+        const response = await fetchPage(feedURL, {
+          allowedHosts: ASSAMCAREER_HOSTS,
+          maxBytes: 4 * 1024 * 1024,
+          timeoutMs: 15000
+        });
+
+        const parsedItems = parseFeed(response.text);
+
+        for (const item of parsedItems) {
+          if (known.has(item.url)) continue;
+
           found.push(item);
           known.add(item.url);
+          discoveredFromFeed++;
         }
-      }
 
-      console.log(
-        `AssamCareer feed checked: ${feedURL}; valid articles: ${parsedItems.length}`
-      );
-    } catch (error) {
-      const message = describeFetchError(error);
-      errors.push({ url: feedURL, error: message });
-      console.warn("AssamCareer feed error:", feedURL, message);
+        console.log(
+          `AssamCareer fallback feed checked: ${feedURL}; valid articles: ${parsedItems.length}`
+        );
+      } catch (error) {
+        const message = describeFetchError(error);
+
+        errors.push({
+          url: feedURL,
+          error: message
+        });
+
+        console.warn("AssamCareer fallback feed error:", feedURL, message);
+      }
     }
   }
 
-  // Use latest-updates only when feeds did not provide new records.
-  if (!found.length) {
-    try {
-      const page = await fetchPage(ASSAMCAREER_LATEST, {
-        allowedHosts: ASSAMCAREER_HOSTS,
-        maxBytes: 4 * 1024 * 1024
-      });
-
-      const links = extractLinks(page.text, page.url);
-
-      for (const link of links) {
-        if (!isAssamCareerArticle(link.url, link.text)) continue;
-        if (known.has(link.url)) continue;
-        if (!isRecruitmentUpdate(link.text, link.url)) continue;
-
-        const item = {
-          id: makeId(link.url),
-          title: link.text || "Assam recruitment update",
-          originalTitle: link.text || "Assam recruitment update",
-          organisation: "AssamCareer.com",
-          category: "Jobs",
-          description:
-            "Recruitment-related update discovered. Check the recruiting authority's official notification for complete details.",
-          originalDescription:
-            "Recruitment-related update discovered. Check the recruiting authority's official notification for complete details.",
-          url: link.url,
-          sourceDomain: new URL(link.url).hostname,
-          publishedDate: "",
-          dateFound: new Date().toISOString(),
-          sourceType: "Secondary source",
-          feedEligible: true,
-          verified: false,
-          verificationStatus:
-            "Independent recruitment update. Verify all details with the recruiting authority."
-        };
-
-        found.push(item);
-        known.add(link.url);
-      }
-    } catch (error) {
-      const message = describeFetchError(error);
-      errors.push({ url: ASSAMCAREER_LATEST, error: message });
-      console.warn("AssamCareer latest-page error:", message);
-    }
-  }
-
+  /*
+   * STEP 3: Enrich newly discovered individual articles.
+   */
   const enriched = [];
 
   for (const item of found.slice(0, 30)) {
     enriched.push(await enrichAssamCareerArticle(item));
   }
 
+  /*
+   * STEP 4: Preserve old valid records and merge new records.
+   */
   const combinedByURL = new Map();
 
-  // Keep previously saved valid updates.
   for (const oldItem of existing) {
     if (!isValidStoredUpdate(oldItem)) continue;
 
@@ -1394,7 +1465,6 @@ async function importAssamCareer() {
     });
   }
 
-  // Merge new feed records without losing the original feed evidence.
   for (const item of enriched) {
     if (!isValidStoredUpdate(item)) continue;
 
@@ -1417,15 +1487,19 @@ async function importAssamCareer() {
   writeJSON(FILES.updates, combined);
 
   console.log(
-    `AssamCareer import: ${found.length} new feed records, ${enriched.length} enriched, ${combined.length} total saved`
+    `AssamCareer import completed: ${discoveredFromHomepage} homepage records, ${discoveredFromFeed} feed records, ${enriched.length} enriched, ${combined.length} total saved`
   );
 
   return {
-    discoveredFromFeed: found.length,
+    discoveredFromHomepage,
+    discoveredFromFeed,
     imported: enriched.length,
     total: combined.length,
     previouslyStored: existing.length,
-    rejectedOrFiltered: Math.max(0, existing.length + enriched.length - combined.length),
+    rejectedOrFiltered: Math.max(
+      0,
+      existing.length + enriched.length - combined.length
+    ),
     errors: errors.length,
     errorDetails: errors
   };
@@ -1861,7 +1935,7 @@ app.get("/disclaimer", (req, res) => {
 
 app.get("/terms", (req, res) => {
   res.send(pageTemplate(
-    "Terms",
+    "Terms of Use",
     "<h1>Terms of Use</h1><p>Information is provided for general guidance. Users must verify all details with the relevant recruiting authority. External websites are governed by their own terms and policies.</p>"
   ));
 });
