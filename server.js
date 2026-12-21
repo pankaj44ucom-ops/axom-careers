@@ -9,11 +9,12 @@ const crypto = require("crypto");
 const pdfParse = require("pdf-parse");
 
 const app = express();
+
 const PORT = process.env.PORT || 3000;
 const BASE_URL = (process.env.BASE_URL || "https://axom-careers.onrender.com").replace(/\/$/, "");
 const BRAVE_API_KEY = process.env.BRAVE_SEARCH_API_KEY || "";
 const REFRESH_TOKEN = process.env.REFRESH_TOKEN || "";
-const VERSION = "17.0";
+const VERSION = "18.0";
 
 const DATA_DIR = path.join(__dirname, "data");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -28,55 +29,46 @@ const FILES = {
 const SOURCES = [
   {
     name: "Assam Public Service Commission",
-    domain: "apsc.nic.in",
     domains: ["apsc.nic.in", "apscrecruitment.in"],
     urls: ["https://apsc.nic.in/", "https://apscrecruitment.in/"]
   },
   {
     name: "State Level Police Recruitment Board Assam",
-    domain: "slprbassam.in",
     domains: ["slprbassam.in"],
     urls: ["https://slprbassam.in/"]
   },
   {
     name: "Directorate of Medical Education Assam",
-    domain: "dme.assam.gov.in",
     domains: ["dme.assam.gov.in"],
     urls: ["https://dme.assam.gov.in/"]
   },
   {
     name: "Directorate of Elementary Education Assam",
-    domain: "dee.assam.gov.in",
     domains: ["dee.assam.gov.in"],
     urls: ["https://dee.assam.gov.in/"]
   },
   {
     name: "National Health Mission Assam",
-    domain: "nhm.assam.gov.in",
     domains: ["nhm.assam.gov.in"],
     urls: ["https://nhm.assam.gov.in/"]
   },
   {
     name: "Gauhati High Court",
-    domain: "ghconline.gov.in",
     domains: ["ghconline.gov.in"],
     urls: ["https://ghconline.gov.in/"]
   },
   {
     name: "Board of Secondary Education Assam",
-    domain: "sebaonline.org",
     domains: ["sebaonline.org"],
     urls: ["https://site.sebaonline.org/"]
   },
   {
     name: "Secondary Education Assam",
-    domain: "madhyamik.assam.gov.in",
     domains: ["madhyamik.assam.gov.in"],
     urls: ["https://madhyamik.assam.gov.in/"]
   },
   {
     name: "Medical and Health Recruitment Board Assam",
-    domain: "mhrb.assam.gov.in",
     domains: ["mhrb.assam.gov.in"],
     urls: ["https://mhrb.assam.gov.in/"]
   }
@@ -91,15 +83,63 @@ const ASSAMCAREER_LATEST =
   "https://www.assamcareer.com/p/latest-updates.html";
 
 const RECRUITMENT_WORDS = [
-  "recruitment", "advertisement", "vacancy", "vacancies",
-  "appointment", "online application", "apply online",
-  "walk-in", "written examination", "selection",
-  "grade iii", "grade iv", "grade-iii", "grade-iv",
-  "post wise", "engagement", "career", "job"
+  "recruitment",
+  "advertisement",
+  "vacancy",
+  "vacancies",
+  "application invited",
+  "online application",
+  "apply online",
+  "walk-in interview",
+  "walk in interview",
+  "engagement",
+  "appointment",
+  "selection",
+  "grade iii",
+  "grade-iii",
+  "grade iv",
+  "grade-iv",
+  "post wise",
+  "employment notice",
+  "career opportunity"
+];
+
+const STRONG_RECRUITMENT_WORDS = [
+  "applications are invited",
+  "online applications are invited",
+  "eligible candidates",
+  "recruitment notification",
+  "advertisement for recruitment",
+  "number of vacancies",
+  "no. of posts",
+  "name of the post",
+  "post name",
+  "walk-in-interview",
+  "walk in interview",
+  "last date for submission",
+  "last date to apply",
+  "how to apply",
+  "selection process",
+  "educational qualification"
+];
+
+const GENERIC_PAGE_WORDS = [
+  "job chart and responsibilities",
+  "about us",
+  "vision and mission",
+  "functions and objectives",
+  "history of the department",
+  "contact us",
+  "website information",
+  "privacy policy",
+  "sitemap"
 ];
 
 const BLOCKED_HOSTS = new Set([
-  "localhost", "127.0.0.1", "0.0.0.0", "::1"
+  "localhost",
+  "127.0.0.1",
+  "0.0.0.0",
+  "::1"
 ]);
 
 app.disable("x-powered-by");
@@ -136,6 +176,7 @@ function cleanText(value = "") {
   return String(value)
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
     .replace(/<[^>]*>/g, " ")
     .replace(/&nbsp;|&#160;/gi, " ")
     .replace(/&amp;/gi, "&")
@@ -161,6 +202,7 @@ function escapeHTML(value = "") {
 function safeURL(value, base) {
   try {
     if (!value) return null;
+
     const url = new URL(value, base);
 
     if (!["http:", "https:"].includes(url.protocol)) return null;
@@ -186,6 +228,15 @@ function hostAllowed(url, allowedHosts) {
   }
 }
 
+function makeId(url) {
+  return crypto.createHash("sha1").update(url).digest("hex").slice(0, 18);
+}
+
+function isPDF(url, contentType = "") {
+  return /\.pdf(?:$|[?#])/i.test(url || "") ||
+    /application\/pdf/i.test(contentType || "");
+}
+
 async function fetchPage(url, options = {}) {
   const maxBytes = options.maxBytes || 5 * 1024 * 1024;
   const timeoutMs = options.timeoutMs || 18000;
@@ -209,16 +260,18 @@ async function fetchPage(url, options = {}) {
         redirect: "manual",
         signal: controller.signal,
         headers: {
-          "User-Agent": "AxomCareersBot/17.0",
+          "User-Agent": "AxomCareersBot/18.0",
           "Accept": "text/html,application/pdf,application/xml,text/xml,*/*"
         }
       });
 
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get("location");
+
         if (!location) throw new Error("Redirect without location");
 
         const next = safeURL(location, current);
+
         if (!next) throw new Error("Unsafe redirect");
 
         current = next;
@@ -264,6 +317,7 @@ function extractLinks(html, pageURL) {
 
   while ((match = regex.exec(html)) !== null) {
     const url = safeURL(match[1], pageURL);
+
     if (!url) continue;
 
     const text = cleanText(match[2]).slice(0, 250);
@@ -271,8 +325,8 @@ function extractLinks(html, pageURL) {
     links.push({ url, text });
   }
 
-  // Also find PDF URLs that may not be inside ordinary anchor tags.
-  const pdfRegex = /https?:\/\/[^\s"'<>]+\.pdf(?:\?[^\s"'<>]*)?/gi;
+  // Also capture PDF links in page markup.
+  const pdfRegex = /(?:https?:\/\/|\/)[^\s"'<>]+\.pdf(?:\?[^\s"'<>]*)?/gi;
 
   for (const match of html.matchAll(pdfRegex)) {
     const url = safeURL(match[0], pageURL);
@@ -282,12 +336,18 @@ function extractLinks(html, pageURL) {
     }
   }
 
-  return links;
+  const unique = new Map();
+
+  for (const link of links) {
+    if (!unique.has(link.url)) unique.set(link.url, link);
+  }
+
+  return [...unique.values()];
 }
 
-function isPDF(url, contentType = "") {
-  return /\.pdf(?:$|[?#])/i.test(url || "") ||
-    /application\/pdf/i.test(contentType || "");
+function extractPageTitle(html) {
+  const match = String(html || "").match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  return match ? cleanText(match[1]) : "";
 }
 
 function recruitmentScore(text) {
@@ -299,15 +359,64 @@ function recruitmentScore(text) {
   );
 }
 
+function strongRecruitmentScore(text) {
+  const lower = String(text || "").toLowerCase();
+
+  return STRONG_RECRUITMENT_WORDS.reduce(
+    (score, word) => score + (lower.includes(word) ? 1 : 0),
+    0
+  );
+}
+
+function isGenericPage(title, text) {
+  const combined = `${title} ${String(text || "").slice(0, 1200)}`.toLowerCase();
+
+  return GENERIC_PAGE_WORDS.some(word => combined.includes(word));
+}
+
+function isDocumentListing(text) {
+  const lower = String(text || "").toLowerCase();
+
+  const pdfCount = (lower.match(/\.pdf/g) || []).length;
+
+  return (
+    pdfCount >= 3 &&
+    (
+      lower.includes("title size type") ||
+      lower.includes("document list") ||
+      lower.includes("last updated on")
+    )
+  );
+}
+
+function isLikelyIndividualNotice(title, text, url) {
+  if (isPDF(url)) return true;
+
+  const combined = `${title} ${text}`.toLowerCase();
+
+  if (isGenericPage(title, text)) return false;
+
+  if (isDocumentListing(text)) return false;
+
+  const strongScore = strongRecruitmentScore(combined);
+  const generalScore = recruitmentScore(combined);
+
+  // A page must contain stronger evidence than merely mentioning
+  // the word "job", "recruitment" or "career".
+  return strongScore >= 2 || (strongScore >= 1 && generalScore >= 3);
+}
+
 function extractField(text, patterns) {
   for (const pattern of patterns) {
     const match = text.match(pattern);
 
     if (match && match[1]) {
-      return cleanText(match[1])
+      const value = cleanText(match[1])
         .replace(/^[\s:–—-]+/, "")
         .replace(/[.;,]+$/, "")
         .slice(0, 500);
+
+      if (value && value.length > 1) return value;
     }
   }
 
@@ -320,24 +429,28 @@ function findBestLink(links, type) {
     let score = 0;
 
     if (type === "apply") {
-      if (/\bapply online\b/.test(value)) score += 12;
+      if (/\bapply online\b/.test(value)) score += 15;
+      if (/\bonline application\b/.test(value)) score += 12;
       if (/\bapply\b/.test(value)) score += 8;
-      if (/application|registration|register|online-form/.test(value)) score += 5;
+      if (/application form|registration|register/.test(value)) score += 5;
       if (/login|candidate-login/.test(value)) score += 2;
-      if (/\.pdf(?:$|[?#])/.test(value)) score -= 20;
+      if (/\.pdf(?:$|[?#])/.test(value)) score -= 30;
+      if (/home|contact|about|feedback/.test(value)) score -= 10;
     }
 
     if (type === "pdf") {
       if (isPDF(link.url)) score += 15;
-      if (/notification|advertisement|advert|recruitment/.test(value)) score += 5;
+      if (/notification|advertisement|advert|recruitment/.test(value)) score += 6;
+      if (/appointment|joining|selected candidate|result/.test(value)) score -= 5;
     }
 
     if (type === "notification") {
       if (/notification/.test(value)) score += 12;
-      if (/advertisement|advert\b/.test(value)) score += 10;
-      if (/recruitment|notice/.test(value)) score += 6;
+      if (/advertisement|advert\b/.test(value)) score += 11;
+      if (/recruitment|employment notice/.test(value)) score += 8;
+      if (/notice/.test(value)) score += 5;
       if (isPDF(link.url)) score += 5;
-      if (/apply|login|registration/.test(value)) score -= 8;
+      if (/apply|login|registration|result|appointment/.test(value)) score -= 8;
     }
 
     return { ...link, score };
@@ -349,7 +462,7 @@ function findBestLink(links, type) {
 }
 
 function extractRecruitmentDetails(text, links = [], pageURL = "", documentURL = "") {
-  const source = cleanText(text).slice(0, 50000);
+  const source = cleanText(text).slice(0, 60000);
 
   const postName = extractField(source, [
     /(?:name of the post|name of post|post name|name of posts?)\s*[:\-–]\s*([^.;]{3,200})/i,
@@ -393,19 +506,18 @@ function extractRecruitmentDetails(text, links = [], pageURL = "", documentURL =
     /(?:selection process|mode of selection|method of selection|procedure of selection)\s*[:\-–]?\s*([\s\S]{5,400}?)(?=\b(?:application fee|how to apply|important dates|last date|age limit|salary)\b|$)/i
   ]);
 
+  // Links passed here must belong to this notice only.
   const applyLink = findBestLink(links, "apply");
   const pdfLink = findBestLink(links, "pdf");
   const notificationLink = findBestLink(links, "notification");
 
   const directPDF = isPDF(documentURL) ? documentURL : "";
 
-  const pdfUrl = safeURL(
-    pdfLink?.url || directPDF || ""
-  );
+  const pdfUrl = safeURL(pdfLink?.url || directPDF || "");
 
   const notificationUrl = safeURL(
     notificationLink?.url ||
-    pdfUrl ||
+    directPDF ||
     (documentURL && !isPDF(documentURL) ? documentURL : "") ||
     pageURL
   );
@@ -440,14 +552,12 @@ function summaryFromText(text, max = 650) {
     : cleaned;
 }
 
-function makeId(url) {
-  return crypto.createHash("sha1").update(url).digest("hex").slice(0, 18);
-}
-
 function loadJobs() {
   const jobs = readJSON(FILES.jobs, []);
 
-  return Array.isArray(jobs) ? jobs.map(job => ({
+  if (!Array.isArray(jobs)) return [];
+
+  return jobs.map(job => ({
     ...job,
     postName: job.postName || "",
     vacancies: job.vacancies || "",
@@ -463,7 +573,7 @@ function loadJobs() {
     pdfUrl: safeURL(job.pdfUrl || (isPDF(job.url || "") ? job.url : "")),
     verificationStatus: job.verificationStatus ||
       "Automatically collected. Please verify the official notification."
-  })) : [];
+  }));
 }
 
 function saveJobs(jobs) {
@@ -475,78 +585,310 @@ function loadUpdates() {
   return Array.isArray(updates) ? updates : [];
 }
 
-async function inspectDocument(url, source, pageURL) {
-  const allowed = source.domains || [source.domain];
+function hasUsefulDetails(job) {
+  return Boolean(
+    job.postName ||
+    job.vacancies ||
+    job.qualification ||
+    job.ageLimit ||
+    job.lastDate
+  );
+}
+
+function isBadOldRecord(job) {
+  const title = String(job.title || "");
+  const text = String(job.fullText || job.description || "");
+  const url = String(job.url || "");
+
+  if (!url || !safeURL(url)) return true;
+
+  // Keep direct PDF notices, but reject obvious general information pages.
+  if (!isPDF(url) && isGenericPage(title, text)) return true;
+
+  if (!isPDF(url) && isDocumentListing(text) && !hasUsefulDetails(job)) {
+    return true;
+  }
+
+  const lowerTitle = title.toLowerCase();
+
+  if (
+    !isPDF(url) &&
+    (
+      lowerTitle.includes("job chart and responsibilities") ||
+      lowerTitle.includes("functions and objectives") ||
+      lowerTitle.includes("about us")
+    ) &&
+    !hasUsefulDetails(job)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function deduplicateJobs(jobs) {
+  const byURL = new Map();
+
+  for (const job of jobs) {
+    if (!job || !job.url) continue;
+
+    const url = safeURL(job.url);
+
+    if (!url) continue;
+
+    const previous = byURL.get(url);
+
+    if (!previous) {
+      byURL.set(url, { ...job, url });
+      continue;
+    }
+
+    // Prefer the record containing more actual recruitment information.
+    const score = item => [
+      item.postName,
+      item.vacancies,
+      item.qualification,
+      item.ageLimit,
+      item.lastDate,
+      item.applyUrl,
+      item.pdfUrl
+    ].filter(Boolean).length;
+
+    if (score(job) > score(previous)) {
+      byURL.set(url, { ...previous, ...job, url });
+    }
+  }
+
+  const result = [];
+  const usedIds = new Set();
+
+  for (const job of byURL.values()) {
+    let id = job.id || makeId(job.url);
+
+    if (usedIds.has(id)) id = makeId(job.url);
+
+    if (usedIds.has(id)) continue;
+
+    usedIds.add(id);
+    result.push({ ...job, id });
+  }
+
+  return result;
+}
+
+function candidateLinkScore(link) {
+  const value = `${link.text} ${link.url}`.toLowerCase();
+
+  if (/job chart|responsibilities|about us|vision|mission|contact us/.test(value)) {
+    return -100;
+  }
+
+  let score = 0;
+
+  if (/recruitment|advertisement|vacancy|vacancies/.test(value)) score += 5;
+  if (/application invited|apply online|walk.?in interview/.test(value)) score += 5;
+  if (/grade.?iii|grade.?iv/.test(value)) score += 4;
+  if (/notification|employment notice/.test(value)) score += 4;
+  if (/\.pdf(?:$|[?#])/.test(value)) score += 6;
+  if (/result|appointment|joining|answer key|admit card/.test(value)) score -= 5;
+
+  return score;
+}
+
+function candidateLinksFromPage(links) {
+  return links
+    .map(link => ({ ...link, score: candidateLinkScore(link) }))
+    .filter(link => link.score >= 4)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 25);
+}
+
+async function inspectNoticePage(url, source) {
+  const allowed = source.domains;
 
   const result = await fetchPage(url, {
     allowedHosts: allowed,
     maxBytes: 8 * 1024 * 1024
   });
 
-  let documentText = "";
-  let documentLinks = [];
-
   if (isPDF(result.url, result.contentType)) {
     const parsed = await pdfParse(result.buffer);
-    documentText = parsed.text || "";
-  } else {
-    documentText = cleanText(result.text);
-    documentLinks = extractLinks(result.text, result.url);
-  }
+    const documentText = cleanText(parsed.text || "");
 
-  // Important: inspect the original recruitment webpage too.
-  // Apply buttons and PDF links are often on the webpage,
-  // not inside the PDF itself.
-  let parentLinks = [];
-
-  if (pageURL && !isPDF(pageURL)) {
-    try {
-      const parent = await fetchPage(pageURL, {
-        allowedHosts: allowed,
-        maxBytes: 4 * 1024 * 1024
-      });
-
-      parentLinks = extractLinks(parent.text, parent.url);
-    } catch (error) {
-      console.warn("Could not inspect parent page:", error.message);
+    if (!documentText || documentText.length < 80) {
+      return null;
     }
+
+    if (strongRecruitmentScore(documentText) < 1 &&
+        recruitmentScore(documentText) < 2) {
+      return null;
+    }
+
+    const details = extractRecruitmentDetails(
+      documentText,
+      [],
+      result.url,
+      result.url
+    );
+
+    return makeJobRecord({
+      resultURL: result.url,
+      pageURL: result.url,
+      source,
+      documentText,
+      links: [],
+      details
+    });
   }
 
-  const allLinks = [...documentLinks, ...parentLinks];
+  const pageTitle = extractPageTitle(result.text);
+  const pageText = cleanText(result.text);
 
-  const details = extractRecruitmentDetails(
-    documentText,
-    allLinks,
-    pageURL,
-    result.url
-  );
-
-  const score = recruitmentScore(documentText);
-
-  if (score < 2 && !details.postName && !details.pdfUrl) {
+  // A generic landing page is not itself a job notice.
+  if (!isLikelyIndividualNotice(pageTitle, pageText, result.url)) {
     return null;
   }
 
+  const links = extractLinks(result.text, result.url);
+
+  // Only links found on this individual notice page are considered.
+  // We do not mix in links from the department homepage.
+  const relevantLinks = links.filter(link => {
+    const value = `${link.text} ${link.url}`.toLowerCase();
+
+    return (
+      isPDF(link.url) ||
+      /apply online|application form|registration|notification|advertisement|recruitment|download/i.test(value)
+    );
+  });
+
+  const pdfLink = findBestLink(relevantLinks, "pdf");
+
+  let documentText = pageText;
+  let documentURL = result.url;
+
+  // If this individual page links to its own notification PDF,
+  // read that PDF and use its content for eligibility and dates.
+  if (pdfLink && isPDF(pdfLink.url)) {
+    try {
+      const pdfResult = await fetchPage(pdfLink.url, {
+        allowedHosts: allowed,
+        maxBytes: 8 * 1024 * 1024
+      });
+
+      if (isPDF(pdfResult.url, pdfResult.contentType)) {
+        const parsed = await pdfParse(pdfResult.buffer);
+        const pdfText = cleanText(parsed.text || "");
+
+        if (pdfText.length > 100) {
+          documentText = pdfText;
+          documentURL = pdfResult.url;
+        }
+      }
+    } catch (error) {
+      console.warn("Notice PDF could not be read:", error.message);
+    }
+  }
+
+  const details = extractRecruitmentDetails(
+    documentText,
+    relevantLinks,
+    result.url,
+    documentURL
+  );
+
+  if (
+    strongRecruitmentScore(documentText) < 1 &&
+    recruitmentScore(documentText) < 2 &&
+    !details.postName
+  ) {
+    return null;
+  }
+
+  return makeJobRecord({
+    resultURL: documentURL,
+    pageURL: result.url,
+    source,
+    documentText,
+    links: relevantLinks,
+    details
+  });
+}
+
+function makeJobRecord({
+  resultURL,
+  pageURL,
+  source,
+  documentText,
+  links,
+  details
+}) {
   const title =
     details.postName ||
+    extractPageTitle(documentText) ||
     summaryFromText(documentText, 110) ||
     "Recruitment notice";
 
   return {
-    id: makeId(result.url),
-    title: title.slice(0, 180),
+    id: makeId(resultURL),
+    title: String(title).slice(0, 180),
     organisation: source.name,
     description: summaryFromText(documentText, 850),
-    fullText: cleanText(documentText).slice(0, 12000),
+    fullText: cleanText(documentText).slice(0, 15000),
     ...details,
-    url: result.url,
-    sourceDomain: new URL(result.url).hostname,
+    url: resultURL,
+    sourceDomain: new URL(resultURL).hostname,
     sourcePage: pageURL,
     dateFound: new Date().toISOString(),
     verified: false,
     verificationStatus:
       "Automatically collected from an official source. Verify all details in the original notification."
   };
+}
+
+function mergeJob(oldJob, newJob) {
+  const merged = { ...oldJob };
+
+  const fields = [
+    "title",
+    "organisation",
+    "description",
+    "fullText",
+    "postName",
+    "vacancies",
+    "qualification",
+    "ageLimit",
+    "salary",
+    "applicationFee",
+    "startDate",
+    "lastDate",
+    "selectionProcess",
+    "applyUrl",
+    "notificationUrl",
+    "pdfUrl",
+    "sourcePage",
+    "sourceDomain"
+  ];
+
+  for (const field of fields) {
+    const newValue = newJob[field];
+
+    if (
+      newValue !== undefined &&
+      newValue !== null &&
+      String(newValue).trim() !== ""
+    ) {
+      merged[field] = newValue;
+    }
+  }
+
+  merged.id = oldJob.id || newJob.id;
+  merged.url = newJob.url || oldJob.url;
+  merged.dateFound = oldJob.dateFound || newJob.dateFound;
+  merged.verified = false;
+  merged.verificationStatus = newJob.verificationStatus;
+
+  return merged;
 }
 
 function hasMissingDetails(job) {
@@ -559,54 +901,46 @@ function hasMissingDetails(job) {
 }
 
 async function scanOfficialSources() {
-  const existing = loadJobs();
-  const existingByURL = new Map(existing.map(job => [job.url, job]));
+  const original = deduplicateJobs(loadJobs());
+  const existing = original.filter(job => !isBadOldRecord(job));
+
+  const byURL = new Map(existing.map(job => [job.url, job]));
   const discovered = [];
   const errors = [];
+  const checked = new Set();
 
   for (const source of SOURCES) {
     for (const sourceURL of source.urls) {
       try {
         const page = await fetchPage(sourceURL, {
-          allowedHosts: source.domains || [source.domain],
-          maxBytes: 4 * 1024 * 1024
+          allowedHosts: source.domains,
+          maxBytes: 5 * 1024 * 1024
         });
 
         const links = extractLinks(page.text, page.url);
-
-        const candidates = links.filter(link => {
-          const combined = (link.text + " " + link.url).toLowerCase();
-
-          return RECRUITMENT_WORDS.some(word => combined.includes(word)) ||
-            isPDF(link.url);
-        }).slice(0, 35);
+        const candidates = candidateLinksFromPage(links);
 
         for (const candidate of candidates) {
-          const oldJob = existingByURL.get(candidate.url);
+          if (checked.has(candidate.url)) continue;
 
-          // Recheck older records when important information is missing.
+          checked.add(candidate.url);
+
+          const oldJob = byURL.get(candidate.url);
+
           if (oldJob && !hasMissingDetails(oldJob)) continue;
 
           try {
-            const job = await inspectDocument(candidate.url, source, page.url);
+            const job = await inspectNoticePage(candidate.url, source);
 
-            if (job) {
-              if (oldJob) {
-                discovered.push({
-                  ...oldJob,
-                  ...Object.fromEntries(
-                    Object.entries(job).filter(([key, value]) =>
-                      value !== "" && value !== null && value !== undefined
-                    )
-                  ),
-                  id: oldJob.id || job.id
-                });
-              } else {
-                discovered.push(job);
-              }
+            if (!job) continue;
 
-              existingByURL.set(candidate.url, job);
-            }
+            const existingJob = byURL.get(job.url) || oldJob;
+            const finalJob = existingJob
+              ? mergeJob(existingJob, job)
+              : job;
+
+            byURL.set(finalJob.url, finalJob);
+            discovered.push(finalJob);
           } catch (error) {
             errors.push({
               url: candidate.url,
@@ -623,18 +957,21 @@ async function scanOfficialSources() {
     }
   }
 
-  const updatedURLs = new Set(discovered.map(job => job.url));
-
-  const unchanged = existing.filter(job => !updatedURLs.has(job.url));
-
-  const combined = [...discovered, ...unchanged].slice(0, 1000);
+  // Keep older valid notices, but remove obvious general information pages
+  // and duplicate records.
+  const combined = deduplicateJobs([
+    ...discovered,
+    ...existing.filter(job => !isBadOldRecord(job))
+  ]).slice(0, 1000);
 
   saveJobs(combined);
   writeJSON(FILES.unverified, combined.filter(job => !job.verified));
 
   return {
     checkedSources: SOURCES.length,
+    checkedCandidatePages: checked.size,
     discovered: discovered.length,
+    removedInvalidRecords: original.length - existing.length,
     totalJobs: combined.length,
     errors: errors.length,
     errorDetails: errors.slice(0, 20)
@@ -758,7 +1095,15 @@ async function importAssamCareer() {
     }
   }
 
-  const combined = [...found, ...existing].slice(0, 1000);
+  const combinedByURL = new Map();
+
+  for (const item of [...found, ...existing]) {
+    if (item.url && !combinedByURL.has(item.url)) {
+      combinedByURL.set(item.url, item);
+    }
+  }
+
+  const combined = [...combinedByURL.values()].slice(0, 1000);
 
   writeJSON(FILES.updates, combined);
 
@@ -850,29 +1195,14 @@ function buttonLink(label, url, className = "action-button") {
 }
 
 function actionSection(item) {
-  const apply = buttonLink(
-    "Apply Online",
-    item.applyUrl,
-    "action-button primary"
-  );
-
+  const apply = buttonLink("Apply Online", item.applyUrl, "action-button primary");
   const notification = buttonLink(
     "Official Notification",
     item.notificationUrl || item.url,
     "action-button"
   );
-
-  const pdf = buttonLink(
-    "Download PDF",
-    item.pdfUrl,
-    "action-button"
-  );
-
-  const source = buttonLink(
-    "Official Source Page",
-    item.sourcePage,
-    "action-button secondary"
-  );
+  const pdf = buttonLink("Download PDF", item.pdfUrl, "action-button");
+  const source = buttonLink("Official Source Page", item.sourcePage, "action-button secondary");
 
   return `
     <section class="action-panel">
@@ -884,7 +1214,7 @@ function actionSection(item) {
         ${source}
       </div>
       ${!apply ? '<p class="link-note">An Apply Online link was not identified. Please check the official notification.</p>' : ""}
-      ${!pdf ? '<p class="link-note">A separate PDF download link was not identified. The notification link may open the official notice directly.</p>' : ""}
+      ${!pdf ? '<p class="link-note">A separate PDF download link was not identified.</p>' : ""}
     </section>
   `;
 }
@@ -898,314 +1228,62 @@ function pageTemplate(title, body) {
 <meta name="theme-color" content="#126b43">
 <meta name="description" content="Axom Careers - Assam jobs, recruitment notices and career updates">
 <title>${escapeHTML(title)} | Axom Careers</title>
-
 <style>
-* {
-  box-sizing: border-box;
-}
-
-html {
-  font-size: 16px;
-  -webkit-text-size-adjust: 100%;
-  scroll-behavior: smooth;
-}
-
-body {
-  margin: 0;
-  background: #f3f6f4;
-  color: #202b25;
-  font-family: Arial, Helvetica, sans-serif;
-  font-size: 16px;
-  line-height: 1.7;
-}
-
-.site-header {
-  min-height: 62px;
-  padding: 12px max(18px, calc((100% - 1050px) / 2));
-  background: #126b43;
-  color: white;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 15px;
-}
-
-.site-header a {
-  color: white;
-  text-decoration: none;
-  font-weight: 700;
-  font-size: 15px;
-}
-
-.site-header .brand {
-  font-size: 21px;
-  letter-spacing: .2px;
-}
-
-.detail-container {
-  width: min(100% - 28px, 900px);
-  margin: 25px auto 40px;
-  background: #fff;
-  padding: 30px;
-  border: 1px solid #e1e9e3;
-  border-radius: 14px;
-  box-shadow: 0 5px 22px rgba(20, 50, 30, .06);
-}
-
-.notice-label {
-  display: inline-block;
-  background: #e5f5eb;
-  color: #126b43;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: .6px;
-  padding: 7px 11px;
-  border-radius: 5px;
-  margin-bottom: 13px;
-}
-
-h1 {
-  color: #153d29;
-  font-size: clamp(24px, 4vw, 34px);
-  line-height: 1.3;
-  margin: 5px 0 12px;
-  overflow-wrap: anywhere;
-}
-
-h2 {
-  color: #174b30;
-  font-size: 21px;
-  line-height: 1.4;
-  margin: 28px 0 13px;
-}
-
-p {
-  font-size: 16px;
-  line-height: 1.8;
-  margin: 12px 0;
-  overflow-wrap: anywhere;
-}
-
-.muted {
-  color: #617066;
-}
-
-.small {
-  font-size: 13px;
-}
-
-.notice-warning {
-  background: #fff8e7;
-  border-left: 4px solid #e5a323;
-  color: #654b16;
-  border-radius: 6px;
-  padding: 13px 15px;
-  margin: 20px 0;
-  font-size: 14px;
-  line-height: 1.65;
-}
-
-.details-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin: 22px 0;
-}
-
-.detail-field {
-  min-width: 0;
-  background: #f6f9f7;
-  border: 1px solid #e1eae3;
-  border-radius: 9px;
-  padding: 14px 15px;
-}
-
-.field-label {
-  display: block;
-  color: #607166;
-  font-size: 13px;
-  font-weight: 700;
-  margin-bottom: 5px;
-}
-
-.detail-field strong {
-  display: block;
-  color: #173e29;
-  font-size: 15px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.action-panel {
-  margin: 25px 0;
-  padding: 18px;
-  background: #f3f8f4;
-  border: 1px solid #dce9df;
-  border-radius: 10px;
-}
-
-.action-panel h2 {
-  margin: 0 0 13px;
-}
-
-.action-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.action-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 44px;
-  padding: 10px 16px;
-  border-radius: 7px;
-  background: #e5efe8;
-  color: #174b30;
-  text-decoration: none;
-  font-weight: 700;
-  font-size: 14px;
-  border: 1px solid #cdded1;
-  line-height: 1.4;
-  text-align: center;
-}
-
-.action-button.primary {
-  color: #fff;
-  background: #087b45;
-  border-color: #087b45;
-}
-
-.action-button.secondary {
-  background: #fff;
-}
-
-.action-button:hover {
-  filter: brightness(.96);
-}
-
-.link-note {
-  font-size: 13px;
-  color: #596a5e;
-  margin: 12px 0 0;
-}
-
-.full-notice {
-  margin-top: 20px;
-  border: 1px solid #dce6df;
-  border-radius: 8px;
-  padding: 14px;
-  background: #fafcfb;
-}
-
-.full-notice summary {
-  cursor: pointer;
-  color: #126b43;
-  font-weight: 700;
-  font-size: 15px;
-}
-
-.full-notice p {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 14px;
-  line-height: 1.8;
-}
-
-.back-link {
-  display: inline-block;
-  margin-top: 24px;
-  color: #126b43;
-  font-weight: 700;
-  text-decoration: none;
-}
-
-.site-footer {
-  text-align: center;
-  color: #68776d;
-  font-size: 13px;
-  line-height: 1.6;
-  padding: 20px 15px 30px;
-}
-
-@media (max-width: 600px) {
-  body {
-    font-size: 16px;
-  }
-
-  .site-header {
-    padding: 12px 16px;
-  }
-
-  .site-header .brand {
-    font-size: 19px;
-  }
-
-  .detail-container {
-    width: calc(100% - 20px);
-    margin: 12px auto 25px;
-    padding: 19px 15px;
-    border-radius: 10px;
-  }
-
-  h1 {
-    font-size: 25px;
-    line-height: 1.35;
-  }
-
-  h2 {
-    font-size: 19px;
-  }
-
-  p {
-    font-size: 16px;
-    line-height: 1.8;
-  }
-
-  .details-grid {
-    grid-template-columns: 1fr;
-    gap: 9px;
-  }
-
-  .detail-field {
-    padding: 12px 13px;
-  }
-
-  .detail-field strong {
-    font-size: 15px;
-  }
-
-  .action-panel {
-    padding: 14px;
-  }
-
-  .action-links {
-    display: grid;
-    grid-template-columns: 1fr;
-  }
-
-  .action-button {
-    width: 100%;
-    min-height: 46px;
-  }
+*{box-sizing:border-box}
+html{font-size:16px;-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{margin:0;background:#f3f6f4;color:#202b25;font-family:Arial,Helvetica,sans-serif;font-size:16px;line-height:1.7}
+.site-header{min-height:62px;padding:12px max(18px,calc((100% - 1050px)/2));background:#126b43;color:white;display:flex;align-items:center;justify-content:space-between;gap:15px}
+.site-header a{color:white;text-decoration:none;font-weight:700;font-size:15px}
+.site-header .brand{font-size:21px}
+.detail-container{width:min(100% - 28px,900px);margin:25px auto 40px;background:#fff;padding:30px;border:1px solid #e1e9e3;border-radius:14px;box-shadow:0 5px 22px rgba(20,50,30,.06)}
+.notice-label{display:inline-block;background:#e5f5eb;color:#126b43;font-size:12px;font-weight:800;letter-spacing:.6px;padding:7px 11px;border-radius:5px;margin-bottom:13px}
+h1{color:#153d29;font-size:clamp(24px,4vw,34px);line-height:1.3;margin:5px 0 12px;overflow-wrap:anywhere}
+h2{color:#174b30;font-size:21px;line-height:1.4;margin:28px 0 13px}
+p{font-size:16px;line-height:1.8;margin:12px 0;overflow-wrap:anywhere}
+.muted{color:#617066}.small{font-size:13px}
+.notice-warning{background:#fff8e7;border-left:4px solid #e5a323;color:#654b16;border-radius:6px;padding:13px 15px;margin:20px 0;font-size:14px;line-height:1.65}
+.details-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:22px 0}
+.detail-field{min-width:0;background:#f6f9f7;border:1px solid #e1eae3;border-radius:9px;padding:14px 15px}
+.field-label{display:block;color:#607166;font-size:13px;font-weight:700;margin-bottom:5px}
+.detail-field strong{display:block;color:#173e29;font-size:15px;line-height:1.6;overflow-wrap:anywhere}
+.action-panel{margin:25px 0;padding:18px;background:#f3f8f4;border:1px solid #dce9df;border-radius:10px}
+.action-panel h2{margin:0 0 13px}
+.action-links{display:flex;flex-wrap:wrap;gap:10px}
+.action-button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 16px;border-radius:7px;background:#e5efe8;color:#174b30;text-decoration:none;font-weight:700;font-size:14px;border:1px solid #cdded1;line-height:1.4;text-align:center}
+.action-button.primary{color:#fff;background:#087b45;border-color:#087b45}
+.action-button.secondary{background:#fff}
+.action-button:hover{filter:brightness(.96)}
+.link-note{font-size:13px;color:#596a5e;margin:12px 0 0}
+.full-notice{margin-top:20px;border:1px solid #dce6df;border-radius:8px;padding:14px;background:#fafcfb}
+.full-notice summary{cursor:pointer;color:#126b43;font-weight:700;font-size:15px}
+.full-notice p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.8}
+.back-link{display:inline-block;margin-top:24px;color:#126b43;font-weight:700;text-decoration:none}
+.site-footer{text-align:center;color:#68776d;font-size:13px;line-height:1.6;padding:20px 15px 30px}
+@media(max-width:600px){
+.site-header{padding:12px 16px}
+.site-header .brand{font-size:19px}
+.detail-container{width:calc(100% - 20px);margin:12px auto 25px;padding:19px 15px;border-radius:10px}
+h1{font-size:25px;line-height:1.35}
+h2{font-size:19px}
+p{font-size:16px;line-height:1.8}
+.details-grid{grid-template-columns:1fr;gap:9px}
+.detail-field{padding:12px 13px}
+.detail-field strong{font-size:15px}
+.action-panel{padding:14px}
+.action-links{display:grid;grid-template-columns:1fr}
+.action-button{width:100%;min-height:46px}
 }
 </style>
 </head>
-
 <body>
 <header class="site-header">
-  <a class="brand" href="/">Axom Careers</a>
-  <a href="/">Home</a>
+<a class="brand" href="/">Axom Careers</a>
+<a href="/">Home</a>
 </header>
-
-<main class="detail-container">
-${body}
-</main>
-
+<main class="detail-container">${body}</main>
 <footer class="site-footer">
-  Axom Careers · Independent information portal.
-  Always check the official notification before applying.
+Axom Careers · Independent information portal.
+Always check the official notification before applying.
 </footer>
 </body>
 </html>`;
@@ -1216,29 +1294,19 @@ app.get("/notice/:id", (req, res) => {
 
   if (!item) {
     return res.status(404).send(
-      pageTemplate(
-        "Notice not found",
-        "<h1>Notice not found</h1><p>This notice may have been removed.</p>"
-      )
+      pageTemplate("Notice not found", "<h1>Notice not found</h1><p>This notice may have been removed.</p>")
     );
   }
 
   const details = `
     <div class="notice-label">RECRUITMENT NOTICE</div>
-
     <h1>${escapeHTML(item.title)}</h1>
-
-    <p class="muted">
-      ${escapeHTML(item.organisation || "Recruiting organisation")}
-    </p>
-
+    <p class="muted">${escapeHTML(item.organisation || "Recruiting organisation")}</p>
     <div class="notice-warning">
       This information is collected automatically. Please verify eligibility,
       dates, fees and application instructions from the official notification.
     </div>
-
     <h2>Important Recruitment Details</h2>
-
     <section class="details-grid">
       ${fieldRow("Post name", item.postName)}
       ${fieldRow("Number of vacancies", item.vacancies)}
@@ -1250,27 +1318,18 @@ app.get("/notice/:id", (req, res) => {
       ${fieldRow("Last date to apply", item.lastDate)}
       ${fieldRow("Selection process", item.selectionProcess)}
     </section>
-
     ${actionSection(item)}
-
     <h2>Recruitment Summary</h2>
-
     <p>${escapeHTML(item.description || "Summary not available.")}</p>
-
     <details class="full-notice">
       <summary>Show extracted notification text</summary>
       <p>${escapeHTML(item.fullText || "Full text is not available for this notice.")}</p>
     </details>
-
     <p class="muted small">
       Information collected:
       ${escapeHTML(item.dateFound ? new Date(item.dateFound).toLocaleString("en-IN") : "Not available")}
     </p>
-
-    <p class="muted small">
-      ${escapeHTML(item.verificationStatus || "Automatically collected. Please check the official notification.")}
-    </p>
-
+    <p class="muted small">${escapeHTML(item.verificationStatus || "Automatically collected. Please check the official notification.")}</p>
     <a class="back-link" href="/">← Back to all jobs</a>
   `;
 
@@ -1288,23 +1347,17 @@ app.get("/updates/:id", (req, res) => {
 
   const body = `
     <div class="notice-label">ASSAM RECRUITMENT UPDATE</div>
-
     <h1>${escapeHTML(item.title)}</h1>
-
     <p class="muted">
       ${escapeHTML(item.organisation || "AssamCareer.com")}
       ${item.publishedDate ? " · " + escapeHTML(item.publishedDate) : ""}
     </p>
-
     <div class="notice-warning">
       This is an independent summary on Axom Careers.
       Verify all recruitment details with the recruiting authority.
     </div>
-
     <h2>Update Summary</h2>
-
     <p>${escapeHTML(item.description || "Summary not available.")}</p>
-
     <div class="action-panel">
       <h2>Reference</h2>
       ${buttonLink("Read original source", item.url, "action-button")}
@@ -1313,12 +1366,10 @@ app.get("/updates/:id", (req, res) => {
         You can return to Axom Careers after checking it.
       </p>
     </div>
-
     <p class="muted small">
       Source: AssamCareer.com. Axom Careers is an independent information portal
       and is not affiliated with the source.
     </p>
-
     <a class="back-link" href="/">← Back to all updates</a>
   `;
 
@@ -1337,13 +1388,7 @@ app.get("/api/updates", (req, res) => {
 
 app.get("/api/unverified", (req, res) => {
   res.setHeader("Cache-Control", "no-store");
-
-  res.json(
-    readJSON(
-      FILES.unverified,
-      loadJobs().filter(job => !job.verified)
-    )
-  );
+  res.json(readJSON(FILES.unverified, loadJobs().filter(job => !job.verified)));
 });
 
 app.get("/api/status", (req, res) => {
@@ -1352,12 +1397,10 @@ app.get("/api/status", (req, res) => {
 });
 
 app.get("/api/sources", (req, res) => {
-  res.json(
-    SOURCES.map(source => ({
-      name: source.name,
-      urls: source.urls
-    }))
-  );
+  res.json(SOURCES.map(source => ({
+    name: source.name,
+    urls: source.urls
+  })));
 });
 
 app.get("/api/health", (req, res) => {
