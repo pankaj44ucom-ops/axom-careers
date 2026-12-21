@@ -11,18 +11,18 @@ const pdfParse = require("pdf-parse");
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-const VERSION = "10.0";
+const VERSION = "11.0";
+
 const DATA_DIR = path.join(__dirname, "data");
 const DATA_FILE = path.join(DATA_DIR, "jobs.json");
 const UNVERIFIED_FILE = path.join(DATA_DIR, "unverified.json");
 const STATUS_FILE = path.join(DATA_DIR, "status.json");
 
-const REQUEST_TIMEOUT = 9000;
+const REQUEST_TIMEOUT = 14000;
 const MAX_RETRIES = 1;
-const MAX_LINKS_PER_SOURCE = 55;
-const MAX_DETAILS_PER_SOURCE = 12;
-const MAX_PDFS_PER_SCAN = 15;
-const MAX_PDF_SIZE = 15 * 1024 * 1024;
+const MAX_HTML_SIZE = 8 * 1024 * 1024;
+const MAX_PDF_SIZE = 25 * 1024 * 1024;
+const MAX_DETAILS_PER_SOURCE = 6;
 
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
@@ -30,50 +30,75 @@ app.use(express.static(path.join(__dirname, "public")));
 const SOURCES = [
   {
     name: "Assam Public Service Commission",
-    urls: [
+    pages: [
+      "https://apscrecruitment.in/",
       "https://apsc.nic.in/",
-      "http://apsc.nic.in/",
-      "https://online.apscrecruitment.in/",
-      "https://apscrecruitment.in/"
+      "https://online.apscrecruitment.in/"
+    ],
+    allowedHosts: [
+      "apscrecruitment.in",
+      "apsc.nic.in"
     ]
   },
   {
     name: "SLPRB Assam",
-    urls: [
+    pages: [
       "https://www.slprbassam.in/",
       "https://slprbassam.in/"
-    ]
+    ],
+    allowedHosts: ["slprbassam.in"]
   },
   {
     name: "Directorate of Medical Education Assam",
-    urls: ["https://dme.assam.gov.in/"]
+    pages: [
+      "https://dme.assam.gov.in/documents-detail/recruitment",
+      "https://dme.assam.gov.in/"
+    ],
+    allowedHosts: ["dme.assam.gov.in"]
   },
   {
     name: "Directorate of Elementary Education Assam",
-    urls: ["https://dee.assam.gov.in/"]
+    pages: [
+      "https://dee.assam.gov.in/"
+    ],
+    allowedHosts: ["dee.assam.gov.in"]
   },
   {
     name: "National Health Mission Assam",
-    urls: ["https://nhm.assam.gov.in/"]
+    pages: [
+      "https://nhm.assam.gov.in/portlets/recruitment",
+      "https://nhm.assam.gov.in/"
+    ],
+    allowedHosts: ["nhm.assam.gov.in"]
   },
   {
     name: "Gauhati High Court",
-    urls: ["https://ghconline.gov.in/"]
+    pages: [
+      "https://ghconline.gov.in/"
+    ],
+    allowedHosts: ["ghconline.gov.in"]
   },
   {
     name: "SEBA",
-    urls: [
+    pages: [
       "https://www.sebaonline.org/",
       "https://sebaonline.org/"
-    ]
+    ],
+    allowedHosts: ["sebaonline.org"]
   },
   {
     name: "Secondary Education Assam",
-    urls: ["https://madhyamik.assam.gov.in/"]
+    pages: [
+      "https://madhyamik.assam.gov.in/"
+    ],
+    allowedHosts: ["madhyamik.assam.gov.in"]
   },
   {
     name: "Medical and Health Recruitment Board Assam",
-    urls: ["https://mhrb.assam.gov.in/"]
+    pages: [
+      "https://mhrb.assam.gov.in/"
+    ],
+    allowedHosts: ["mhrb.assam.gov.in"]
   }
 ];
 
@@ -82,18 +107,21 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 function readJson(file, fallback) {
   try {
     if (!fs.existsSync(file)) return fallback;
-    const value = JSON.parse(fs.readFileSync(file, "utf8"));
+
+    const value = JSON.parse(
+      fs.readFileSync(file, "utf8")
+    );
+
     return value ?? fallback;
   } catch (error) {
-    console.error("Could not read", path.basename(file), error.message);
+    console.error(
+      "JSON read error:",
+      path.basename(file),
+      error.message
+    );
+
     return fallback;
   }
-}
-
-function writeJson(file, value) {
-  const temporaryFile = `${file}.tmp`;
-  fs.writeFileSync(temporaryFile, JSON.stringify(value, null, 2));
-  fs.renameSync(temporaryFile, file);
 }
 
 function readArray(file) {
@@ -101,33 +129,49 @@ function readArray(file) {
   return Array.isArray(value) ? value : [];
 }
 
+function writeJson(file, value) {
+  const tempFile = file + ".tmp";
+
+  fs.writeFileSync(
+    tempFile,
+    JSON.stringify(value, null, 2)
+  );
+
+  fs.renameSync(tempFile, file);
+}
+
 let jobs = readArray(DATA_FILE);
 let unverified = readArray(UNVERIFIED_FILE);
+
 let refreshRunning = false;
 
-let monitoring = readJson(STATUS_FILE, {
+let savedStatus = readJson(STATUS_FILE, {});
+
+let lastChecked = savedStatus.lastChecked || null;
+
+let monitoring = savedStatus.monitoring || {
   checked: 0,
   failed: 0,
+  pagesChecked: 0,
   added: 0,
-  verified: 0,
-  unverified: 0,
+  verified: jobs.length,
+  unverified: unverified.length,
   rejected: 0,
   pdfsRead: 0,
   documentErrors: 0,
   errors: [],
   connectionAttempts: [],
   sourceResults: []
-});
-
-let lastChecked = monitoring.lastChecked || null;
+};
 
 function saveAll() {
   writeJson(DATA_FILE, jobs);
   writeJson(UNVERIFIED_FILE, unverified);
+
   writeJson(STATUS_FILE, {
-    ...monitoring,
     lastChecked,
-    refreshInProgress: refreshRunning
+    refreshInProgress: refreshRunning,
+    monitoring
   });
 }
 
@@ -143,6 +187,7 @@ function cleanText(value) {
   return String(value || "")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
     .replace(/<[^>]*>/g, " ")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
@@ -158,119 +203,33 @@ function cleanText(value) {
 function isHttpUrl(value) {
   try {
     const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:";
+
+    return (
+      url.protocol === "http:" ||
+      url.protocol === "https:"
+    );
   } catch {
     return false;
   }
 }
 
 function isPdfUrl(url, contentType = "") {
-  return /\.pdf(?:$|[?#])/i.test(url) ||
-    /application\/pdf/i.test(contentType);
-}
-
-function isRecruitmentCandidate(title, body = "") {
-  const text = `${title} ${body}`.toLowerCase();
-
-  const positiveTerms = [
-    "recruitment",
-    "advertisement",
-    "vacancy",
-    "vacancies",
-    "appointment",
-    "engagement",
-    "selection",
-    "invites applications",
-    "online application",
-    "apply online",
-    "walk-in-interview",
-    "walk in interview",
-    "post of",
-    "posts of",
-    "employment"
-  ];
-
-  const negativeTerms = [
-    "tender notice",
-    "e-tender",
-    "quotation",
-    "procurement",
-    "admission notice",
-    "exam routine",
-    "academic calendar",
-    "scholarship application",
-    "answer key"
-  ];
-
-  if (negativeTerms.some(term => text.includes(term))) {
-    return false;
-  }
-
-  return positiveTerms.some(term => text.includes(term));
-}
-
-function recruitmentScore(title, body = "") {
-  const text = `${title} ${body}`.toLowerCase();
-  let score = 0;
-
-  const terms = [
-    ["recruitment", 3],
-    ["advertisement", 2],
-    ["vacancy", 3],
-    ["vacancies", 3],
-    ["online application", 3],
-    ["apply online", 3],
-    ["application form", 2],
-    ["eligible candidates", 2],
-    ["educational qualification", 2],
-    ["age limit", 1],
-    ["last date", 2],
-    ["salary", 1],
-    ["pay scale", 1],
-    ["walk-in-interview", 2],
-    ["post of", 1],
-    ["number of posts", 2],
-    ["selection process", 1],
-    ["employment", 1]
-  ];
-
-  for (const [term, points] of terms) {
-    if (text.includes(term)) score += points;
-  }
-
-  return score;
-}
-
-function extractLinks(html, pageUrl) {
-  const links = [];
-  const regex = /<a\b[^>]*href\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let match;
-
-  while ((match = regex.exec(html)) !== null) {
-    const href = match[1].trim();
-    const title = cleanText(match[2]);
-
-    try {
-      const absoluteUrl = new URL(href, pageUrl).href;
-
-      if (!isHttpUrl(absoluteUrl)) continue;
-      if (absoluteUrl.startsWith("javascript:")) continue;
-
-      links.push({
-        url: absoluteUrl,
-        title: title || "Recruitment notice"
-      });
-    } catch {
-      // Ignore malformed links.
-    }
-
-    if (links.length >= MAX_LINKS_PER_SOURCE) break;
-  }
-
-  return links;
+  return (
+    /\.pdf(?:$|[?#])/i.test(url) ||
+    /application\/pdf/i.test(contentType)
+  );
 }
 
 function getErrorCode(error) {
+  if (
+    error?.name === "AbortError" ||
+    error?.name === "TimeoutError" ||
+    error?.code === 20 ||
+    /aborted|timed out/i.test(error?.message || "")
+  ) {
+    return "ABORT_ERR";
+  }
+
   return (
     error?.cause?.code ||
     error?.code ||
@@ -283,6 +242,7 @@ function isRetryable(error) {
   const code = getErrorCode(error);
 
   return [
+    "ABORT_ERR",
     "UND_ERR_CONNECT_TIMEOUT",
     "UND_ERR_HEADERS_TIMEOUT",
     "ECONNRESET",
@@ -292,15 +252,32 @@ function isRetryable(error) {
   ].includes(code);
 }
 
+function isAllowedHost(url, allowedHosts) {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase();
+
+    return allowedHosts.some(host => {
+      const allowed = host.toLowerCase();
+
+      return (
+        hostname === allowed ||
+        hostname.endsWith("." + allowed)
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
 async function fetchPage(url) {
   let lastError;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     const controller = new AbortController();
-    const timeout = setTimeout(
-      () => controller.abort(),
-      REQUEST_TIMEOUT
-    );
+
+    const timeout = setTimeout(() => {
+      controller.abort();
+    }, REQUEST_TIMEOUT);
 
     try {
       const response = await fetch(url, {
@@ -309,7 +286,7 @@ async function fetchPage(url) {
         signal: controller.signal,
         headers: {
           "User-Agent":
-            "Mozilla/5.0 (compatible; AxomCareersBot/10.0; +https://axom-careers.onrender.com)",
+            "Mozilla/5.0 (compatible; AxomCareersBot/11.0; +https://axom-careers.onrender.com)",
           "Accept":
             "text/html,application/xhtml+xml,application/pdf,*/*",
           "Accept-Language": "en-IN,en;q=0.9"
@@ -320,26 +297,37 @@ async function fetchPage(url) {
         throw new Error(`HTTP_${response.status}`);
       }
 
+      if (!isHttpUrl(response.url || url)) {
+        throw new Error("INVALID_REDIRECT_URL");
+      }
+
       const contentType =
         response.headers.get("content-type") || "";
 
-      const contentLength =
-        Number(response.headers.get("content-length") || 0);
+      const contentLength = Number(
+        response.headers.get("content-length") || 0
+      );
 
-      if (
-        contentLength > MAX_PDF_SIZE &&
-        /pdf/i.test(contentType)
-      ) {
-        throw new Error("PDF_TOO_LARGE");
+      const pdf = isPdfUrl(response.url || url, contentType);
+
+      const sizeLimit = pdf
+        ? MAX_PDF_SIZE
+        : MAX_HTML_SIZE;
+
+      if (contentLength > sizeLimit) {
+        throw new Error(
+          pdf ? "PDF_TOO_LARGE" : "PAGE_TOO_LARGE"
+        );
       }
 
-      const buffer = Buffer.from(await response.arrayBuffer());
+      const buffer = Buffer.from(
+        await response.arrayBuffer()
+      );
 
-      if (buffer.length > MAX_PDF_SIZE && (
-        /pdf/i.test(contentType) ||
-        isPdfUrl(response.url, contentType)
-      )) {
-        throw new Error("PDF_TOO_LARGE");
+      if (buffer.length > sizeLimit) {
+        throw new Error(
+          pdf ? "PDF_TOO_LARGE" : "PAGE_TOO_LARGE"
+        );
       }
 
       return {
@@ -357,13 +345,136 @@ async function fetchPage(url) {
         break;
       }
 
-      await new Promise(resolve => setTimeout(resolve, 800));
+      console.log(
+        `Retrying ${url}: ${getErrorCode(error)}`
+      );
+
+      await new Promise(resolve =>
+        setTimeout(resolve, 1000)
+      );
     } finally {
       clearTimeout(timeout);
     }
   }
 
   throw lastError || new Error("FETCH_FAILED");
+}
+
+function recruitmentScore(title, body = "") {
+  const text = `${title} ${body}`.toLowerCase();
+
+  const terms = [
+    ["recruitment", 3],
+    ["advertisement", 3],
+    ["vacancy", 3],
+    ["vacancies", 3],
+    ["online application", 3],
+    ["apply online", 3],
+    ["application form", 2],
+    ["eligible candidates", 2],
+    ["educational qualification", 2],
+    ["age limit", 1],
+    ["last date", 2],
+    ["salary", 1],
+    ["pay scale", 1],
+    ["walk-in-interview", 2],
+    ["walk in interview", 2],
+    ["post of", 1],
+    ["number of posts", 2],
+    ["selection process", 1],
+    ["employment", 1],
+    ["engagement", 2],
+    ["appointment", 2],
+    ["career", 1]
+  ];
+
+  let score = 0;
+
+  for (const [term, points] of terms) {
+    if (text.includes(term)) {
+      score += points;
+    }
+  }
+
+  return score;
+}
+
+function isRecruitmentCandidate(title, body = "") {
+  const text = `${title} ${body}`.toLowerCase();
+
+  const negativeTerms = [
+    "e-tender",
+    "tender notice",
+    "quotation notice",
+    "procurement notice",
+    "admission notice",
+    "exam routine",
+    "academic calendar"
+  ];
+
+  if (
+    negativeTerms.some(term => text.includes(term))
+  ) {
+    return false;
+  }
+
+  return recruitmentScore(title, body) >= 2;
+}
+
+function extractPageTitle(html) {
+  const match = html.match(
+    /<title[^>]*>([\s\S]*?)<\/title>/i
+  );
+
+  return match
+    ? cleanText(match[1])
+    : "Official recruitment notice";
+}
+
+function extractLinks(html, pageUrl, allowedHosts) {
+  const links = [];
+
+  const regex =
+    /<a\b[^>]*href\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+
+  let match;
+
+  while ((match = regex.exec(html)) !== null) {
+    const href = match[1].trim();
+    const title = cleanText(match[2]);
+
+    try {
+      const absoluteUrl = new URL(href, pageUrl).href;
+
+      if (!isHttpUrl(absoluteUrl)) continue;
+
+      // Only follow links on the organisation's official domain.
+      if (!isAllowedHost(absoluteUrl, allowedHosts)) {
+        continue;
+      }
+
+      const pdf = isPdfUrl(absoluteUrl);
+
+      if (
+        !pdf &&
+        !isRecruitmentCandidate(title, absoluteUrl)
+      ) {
+        continue;
+      }
+
+      links.push({
+        url: absoluteUrl,
+        title: title || "Recruitment notice",
+        pdf
+      });
+    } catch {
+      // Ignore malformed links.
+    }
+
+    if (links.length >= 100) break;
+  }
+
+  return links;
 }
 
 function getDomain(url) {
@@ -374,31 +485,41 @@ function getDomain(url) {
   }
 }
 
-function makeNotice(source, title, pageUrl, documentUrl, body, verified) {
-  const url = documentUrl || pageUrl;
-  const id = makeId(url);
-
-  return {
-    id,
-    title: cleanText(title).slice(0, 250) ||
-      "Recruitment notice",
-    organisation: source,
-    description: cleanText(body).slice(0, 1800) ||
-      "Recruitment-related notice discovered on the official website. Open the original notice to check post details, eligibility, salary and application dates.",
-    url,
-    sourceDomain: getDomain(url),
-    sourcePage: pageUrl,
-    dateFound: new Date().toISOString(),
-    verified: Boolean(verified),
-    verificationStatus: verified ? "Verified" : "Unverified"
-  };
-}
-
 function alreadyExists(list, notice) {
   return list.some(item =>
     item.id === notice.id ||
     item.url === notice.url
   );
+}
+
+function makeNotice(
+  source,
+  title,
+  pageUrl,
+  documentUrl,
+  body,
+  verified
+) {
+  const url = documentUrl || pageUrl;
+
+  return {
+    id: makeId(url),
+    title:
+      cleanText(title).slice(0, 250) ||
+      "Recruitment notice",
+    organisation: source,
+    description:
+      cleanText(body).slice(0, 1800) ||
+      "Recruitment-related notice discovered on the official website. Open the original document to check post details, eligibility, salary and application dates.",
+    url,
+    sourceDomain: getDomain(url),
+    sourcePage: pageUrl,
+    dateFound: new Date().toISOString(),
+    verified: Boolean(verified),
+    verificationStatus: verified
+      ? "Verified"
+      : "Unverified"
+  };
 }
 
 async function inspectDocument(
@@ -407,45 +528,49 @@ async function inspectDocument(
   pageUrl,
   documentUrl,
   stats,
-  suppliedText = null
+  suppliedResult = null
 ) {
   try {
-    let text = suppliedText || "";
-    let isPdf = false;
+    const result =
+      suppliedResult || await fetchPage(documentUrl);
 
-    if (!suppliedText) {
-      const result = await fetchPage(documentUrl);
-      const buffer = result.buffer;
-
-      isPdf =
-        isPdfUrl(result.url, result.contentType) ||
-        buffer.subarray(0, 5).toString() === "%PDF-";
-
-      if (isPdf) {
-        if (buffer.length > MAX_PDF_SIZE) {
-          throw new Error("PDF_TOO_LARGE");
-        }
-
-        const parsed = await pdfParse(buffer);
-        text = parsed.text || "";
-        stats.pdfsRead++;
-      } else {
-        text = cleanText(buffer.toString("utf8"));
-      }
-    }
-
-    const cleaned = cleanText(text);
-    const score = recruitmentScore(title, cleaned);
-
-    if (
-      !isRecruitmentCandidate(title, cleaned) ||
-      score < 2
-    ) {
+    if (!isAllowedHost(
+      result.url,
+      SOURCES.find(s => s.name === source).allowedHosts
+    )) {
       stats.rejected++;
       return;
     }
 
-    const lower = cleaned.toLowerCase();
+    const buffer = result.buffer;
+
+    const isPdf =
+      isPdfUrl(result.url, result.contentType) ||
+      buffer.subarray(0, 5).toString() === "%PDF-";
+
+    let text = "";
+
+    if (isPdf) {
+      if (buffer.length > MAX_PDF_SIZE) {
+        throw new Error("PDF_TOO_LARGE");
+      }
+
+      const parsed = await pdfParse(buffer);
+
+      text = parsed.text || "";
+      stats.pdfsRead++;
+    } else {
+      text = buffer.toString("utf8");
+    }
+
+    const cleaned = cleanText(text);
+
+    const score = recruitmentScore(title, cleaned);
+
+    if (!isRecruitmentCandidate(title, cleaned)) {
+      stats.rejected++;
+      return;
+    }
 
     const hasPostDetails =
       /\b(post|posts|designation|vacancy|vacancies)\b/i.test(cleaned);
@@ -458,18 +583,19 @@ async function inspectDocument(
         `${title} ${cleaned}`
       );
 
+    // A PDF is not automatically considered verified.
     const verified =
       isPdf &&
       score >= 6 &&
       hasPostDetails &&
       hasRecruitmentContext &&
-      (hasApplicationDetails || lower.includes("advertisement"));
+      hasApplicationDetails;
 
     const notice = makeNotice(
       source,
       title,
       pageUrl,
-      documentUrl,
+      result.url,
       cleaned,
       verified
     );
@@ -482,41 +608,53 @@ async function inspectDocument(
     } else {
       if (!alreadyExists(unverified, notice)) {
         unverified.unshift(notice);
-        stats.unverified++;
+        stats.unverifiedAdded++;
       }
     }
+
+    stats.verified = jobs.length;
+    stats.unverified = unverified.length;
   } catch (error) {
     stats.documentErrors++;
+
     stats.errors.push({
       source,
       url: documentUrl,
-      message: `${error.message} | code=${getErrorCode(error)}`
+      message:
+        `${error.message} | code=${getErrorCode(error)}`
     });
   }
 }
 
 async function inspectSource(source, stats) {
   const attempts = [];
-  let connectedPage = null;
+  const connectedPages = [];
 
-  for (const url of source.urls) {
+  const seenPages = new Set();
+
+  // Try the official recruitment page first, then fallback pages.
+  for (const pageUrl of source.pages) {
+    if (seenPages.has(pageUrl)) continue;
+    seenPages.add(pageUrl);
+
     try {
-      const result = await fetchPage(url);
-      connectedPage = result;
-      stats.checked++;
+      const result = await fetchPage(pageUrl);
 
-      stats.sourceResults.push({
-        source: source.name,
-        status: "Connected",
-        url: result.url
-      });
+      if (!isAllowedHost(result.url, source.allowedHosts)) {
+        throw new Error("REDIRECTED_OUTSIDE_OFFICIAL_DOMAIN");
+      }
 
-      break;
+      connectedPages.push(result);
+      stats.pagesChecked++;
+
+      // Two working pages are enough for one source.
+      if (connectedPages.length >= 2) break;
     } catch (error) {
       const failure = {
         source: source.name,
-        url,
-        message: `${error.message} | code=${getErrorCode(error)}`
+        url: pageUrl,
+        message:
+          `${error.message} | code=${getErrorCode(error)}`
       };
 
       attempts.push(failure);
@@ -524,7 +662,7 @@ async function inspectSource(source, stats) {
     }
   }
 
-  if (!connectedPage) {
+  if (connectedPages.length === 0) {
     stats.failed++;
 
     stats.sourceResults.push({
@@ -536,71 +674,87 @@ async function inspectSource(source, stats) {
     return;
   }
 
-  const pageUrl = connectedPage.url;
-  const contentType = connectedPage.contentType;
-  const buffer = connectedPage.buffer;
+  stats.checked++;
 
-  if (
-    isPdfUrl(pageUrl, contentType) ||
-    buffer.subarray(0, 5).toString() === "%PDF-"
-  ) {
-    await inspectDocument(
-      source.name,
-      "Recruitment notice",
+  const sourceResult = {
+    source: source.name,
+    status: "Connected",
+    pages: connectedPages.map(page => page.url),
+    attempts
+  };
+
+  stats.sourceResults.push(sourceResult);
+
+  let inspectedDocuments = 0;
+  const seenDocuments = new Set();
+
+  for (const page of connectedPages) {
+    const pageUrl = page.url;
+
+    const isPagePdf =
+      isPdfUrl(pageUrl, page.contentType) ||
+      page.buffer.subarray(0, 5).toString() === "%PDF-";
+
+    if (isPagePdf) {
+      await inspectDocument(
+        source.name,
+        "Official recruitment document",
+        pageUrl,
+        pageUrl,
+        stats,
+        page
+      );
+
+      continue;
+    }
+
+    const html = page.buffer.toString("utf8");
+    const pageTitle = extractPageTitle(html);
+    const pageText = cleanText(html);
+
+    // Inspect the recruitment page itself if it contains notice details.
+    if (isRecruitmentCandidate(pageTitle, pageText)) {
+      await inspectDocument(
+        source.name,
+        pageTitle,
+        pageUrl,
+        pageUrl,
+        stats,
+        page
+      );
+    }
+
+    const links = extractLinks(
+      html,
       pageUrl,
-      pageUrl,
-      stats
-    );
-    return;
-  }
-
-  const html = buffer.toString("utf8");
-  const pageText = cleanText(html);
-  const links = extractLinks(html, pageUrl);
-
-  const candidates = links
-    .filter(link =>
-      isRecruitmentCandidate(link.title, "")
-    )
-    .slice(0, MAX_DETAILS_PER_SOURCE);
-
-  const pdfLinks = links
-    .filter(link => isPdfUrl(link.url))
-    .slice(0, MAX_PDFS_PER_SCAN);
-
-  const selected = new Map();
-
-  for (const link of [...candidates, ...pdfLinks]) {
-    selected.set(link.url, link);
-  }
-
-  // Check the source page itself for a recruitment announcement.
-  if (isRecruitmentCandidate(source.name, pageText)) {
-    await inspectDocument(
-      source.name,
-      source.name + " recruitment update",
-      pageUrl,
-      pageUrl,
-      stats,
-      pageText
-    );
-  }
-
-  let inspected = 0;
-
-  for (const link of selected.values()) {
-    if (inspected >= MAX_DETAILS_PER_SOURCE) break;
-    if (!isHttpUrl(link.url)) continue;
-
-    await inspectDocument(
-      source.name,
-      link.title,
-      pageUrl,
-      link.url,
-      stats
+      source.allowedHosts
     );
 
-    inspected++;
+    // PDF links are prioritised.
+    links.sort((a, b) =>
+      Number(b.pdf) - Number(a.pdf)
+    );
+
+    for (const link of links) {
+      if (
+        inspectedDocuments >= MAX_DETAILS_PER_SOURCE
+      ) {
+        break;
+      }
+
+      if (seenDocuments.has(link.url)) continue;
+
+      seenDocuments.add(link.url);
+      inspectedDocuments++;
+
+      await inspectDocument(
+        source.name,
+        link.title,
+        pageUrl,
+        link.url,
+        stats
+      );
+    }
   }
 }
 
@@ -617,9 +771,11 @@ async function discoverJobs() {
   const stats = {
     checked: 0,
     failed: 0,
+    pagesChecked: 0,
     added: 0,
-    verified: 0,
-    unverified: 0,
+    verified: jobs.length,
+    unverified: unverified.length,
+    unverifiedAdded: 0,
     rejected: 0,
     pdfsRead: 0,
     documentErrors: 0,
@@ -631,7 +787,9 @@ async function discoverJobs() {
   monitoring = stats;
   saveAll();
 
-  console.log(`Axom Careers ${VERSION}: scan started`);
+  console.log(
+    `Axom Careers ${VERSION}: scan started`
+  );
 
   try {
     for (const source of SOURCES) {
@@ -641,9 +799,11 @@ async function discoverJobs() {
         await inspectSource(source, stats);
       } catch (error) {
         stats.failed++;
+
         stats.errors.push({
           source: source.name,
-          message: `${error.message} | code=${getErrorCode(error)}`
+          message:
+            `${error.message} | code=${getErrorCode(error)}`
         });
 
         stats.sourceResults.push({
@@ -653,18 +813,29 @@ async function discoverJobs() {
         });
       }
 
+      stats.verified = jobs.length;
+      stats.unverified = unverified.length;
+
       monitoring = stats;
       saveAll();
     }
 
-    // Keep newest notices first and avoid duplicate URLs.
+    // Remove duplicate records.
     jobs = Array.from(
-      new Map(jobs.map(item => [item.url || item.id, item])).values()
+      new Map(
+        jobs.map(item => [
+          item.url || item.id,
+          item
+        ])
+      ).values()
     );
 
     unverified = Array.from(
       new Map(
-        unverified.map(item => [item.url || item.id, item])
+        unverified.map(item => [
+          item.url || item.id,
+          item
+        ])
       ).values()
     );
 
@@ -672,6 +843,7 @@ async function discoverJobs() {
     unverified = unverified.slice(0, 1000);
 
     stats.verified = jobs.length;
+    stats.unverified = unverified.length;
 
     lastChecked = new Date().toISOString();
     monitoring = stats;
@@ -679,7 +851,8 @@ async function discoverJobs() {
     saveAll();
 
     console.log(
-      `Scan complete. Connected: ${stats.checked}, Failed: ${stats.failed}, New: ${stats.added}`
+      `Scan complete: ${stats.checked} connected, ` +
+      `${stats.failed} failed, ${stats.added} new verified jobs.`
     );
 
     return {
@@ -707,9 +880,11 @@ async function discoverJobs() {
   }
 }
 
-// Home page
+// Website home page
 app.get("/", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "index.html"));
+  res.sendFile(
+    path.join(__dirname, "public", "index.html")
+  );
 });
 
 // Confirmed jobs
@@ -722,7 +897,7 @@ app.get("/api/jobs", (req, res) => {
   });
 });
 
-// Unverified recruitment-related notices
+// Unverified notices
 app.get("/api/unverified", (req, res) => {
   res.json({
     jobs: unverified,
@@ -732,7 +907,7 @@ app.get("/api/unverified", (req, res) => {
   });
 });
 
-// Server health and scan progress
+// Health and scan progress
 app.get("/api/health", (req, res) => {
   res.json({
     status: "running",
@@ -745,7 +920,7 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Start a scan without making the browser wait for completion.
+// Start a scan
 function startRefresh(req, res) {
   if (refreshRunning) {
     return res.json({
@@ -760,25 +935,25 @@ function startRefresh(req, res) {
 
   return res.json({
     status: "started",
-    message: "Axom Careers source scan has started."
+    message: "Axom Careers scan has started."
   });
 }
 
 app.get("/api/refresh", startRefresh);
 app.post("/api/refresh", startRefresh);
 
-// List monitored sources
+// Monitored source list
 app.get("/api/sources", (req, res) => {
   res.json({
     total: SOURCES.length,
     sources: SOURCES.map(source => ({
       name: source.name,
-      urls: source.urls
+      pages: source.pages
     }))
   });
 });
 
-// Current scan status
+// Scan status
 app.get("/api/status", (req, res) => {
   res.json({
     status: "running",
@@ -789,7 +964,7 @@ app.get("/api/status", (req, res) => {
   });
 });
 
-// Catch unexpected errors
+// Error handler
 app.use((error, req, res, next) => {
   console.error("Server error:", error);
 
@@ -800,14 +975,25 @@ app.use((error, req, res, next) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`Axom Careers ${VERSION} running on port ${PORT}`);
+  console.log(
+    `Axom Careers ${VERSION} running on port ${PORT}`
+  );
+
+  // Run the first scan after startup.
+  setTimeout(() => {
+    if (!refreshRunning) {
+      discoverJobs().catch(error => {
+        console.error("Initial scan error:", error);
+      });
+    }
+  }, 15000);
 });
 
 // Automatic scan every six hours.
 cron.schedule("0 */6 * * *", () => {
-  console.log("Scheduled Axom Careers scan started");
+  console.log("Scheduled scan started");
 
   discoverJobs().catch(error => {
-    console.error("Scheduled scan failed:", error);
+    console.error("Scheduled scan error:", error);
   });
 });
