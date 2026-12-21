@@ -1,186 +1,63 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-IN">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="Discover Assam recruitment notifications and apply through official websites.">
-<title>Axom Careers — Assam Job Updates</title>
-<style>
-:root{--green:#126746;--deep:#0c402e;--gold:#efb744;--ink:#17271f;--muted:#69776e;--bg:#f6f8f5;--line:#e2eae3}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);font-family:Inter,system-ui,Arial,sans-serif;color:var(--ink)}.wrap{width:min(1100px,calc(100% - 34px));margin:auto}
-header{background:white;border-bottom:1px solid var(--line)}.nav{height:72px;display:flex;align-items:center;justify-content:space-between}.brand{font-weight:850;font-size:20px;color:var(--deep)}.brand span{display:inline-grid;place-items:center;background:var(--green);color:white;border-radius:11px;width:38px;height:38px;margin-right:9px}.nav a{font-size:12px;font-weight:700;color:var(--green);text-decoration:none}
-.hero{background:linear-gradient(120deg,#0c402e,#17734e);color:white;padding:55px 0}.eyebrow{color:#f5d58f;text-transform:uppercase;font-size:10px;letter-spacing:1.7px;font-weight:800}h1{font-size:clamp(34px,5vw,52px);line-height:1.1;letter-spacing:-1.8px;margin:14px 0}.hero p{color:#d7e9dd;max-width:650px;line-height:1.7;font-size:14px}.search{display:flex;gap:8px;max-width:680px;background:white;padding:7px;border-radius:12px;margin-top:23px}.search input{border:0;outline:0;flex:1;min-width:0;padding:12px;font-size:13px}.search button,.refresh{border:0;background:var(--gold);color:#26301f;padding:0 17px;border-radius:8px;font-weight:800;cursor:pointer}
-main{padding:37px 0 65px}.head{display:flex;justify-content:space-between;align-items:end;gap:15px;margin-bottom:18px}.kicker{color:var(--green);font-size:10px;letter-spacing:1.5px;font-weight:850;text-transform:uppercase}h2{font-size:26px;letter-spacing:-.8px;margin:6px 0}.sub{font-size:11px;color:var(--muted)}.refresh{padding:11px 14px;background:var(--green);color:white}.status{padding:13px 15px;background:#edf5ef;border:1px solid #d7e8da;border-radius:10px;color:#41624c;font-size:11px;line-height:1.6;margin-bottom:17px}.jobs{display:grid;grid-template-columns:repeat(2,1fr);gap:13px}.job{background:white;border:1px solid var(--line);border-radius:14px;padding:19px}.jobtop{display:flex;justify-content:space-between;gap:10px}.source{font-size:10px;font-weight:800;color:var(--green)}.date{font-size:10px;color:var(--muted)}h3{font-size:16px;margin:14px 0 8px}.desc{font-size:11px;line-height:1.65;color:var(--muted);margin:0 0 15px}.jobfoot{border-top:1px solid #edf0ed;padding-top:12px;display:flex;justify-content:space-between;align-items:center;gap:8px}.domain{font-size:10px;color:var(--muted);overflow-wrap:anywhere}.apply{background:var(--green);color:white;padding:9px 12px;border-radius:8px;text-decoration:none;font-size:10px;font-weight:800;white-space:nowrap}.empty{padding:38px;text-align:center;border:1px dashed #c8d7cb;border-radius:13px;background:white;color:var(--muted);grid-column:1/-1;font-size:12px}.warning{margin-top:22px;padding:15px;background:#fff7e6;border:1px solid #f0dfb7;border-radius:10px;color:#6f531c;font-size:11px;line-height:1.65}.warning b{display:block;margin-bottom:3px}footer{background:var(--deep);color:#d9e9de;padding:25px 0;font-size:11px}footer p{color:#b6cfbf;line-height:1.6}
-@media(max-width:680px){.jobs{grid-template-columns:1fr}.head{align-items:start;flex-direction:column}.nav{height:62px}.hero{padding:43px 0}.search button{padding:0 12px}}
-</style></head>
-<body>
-<header><div class="wrap nav"><div class="brand"><span>অ</span>Axom Careers</div><a href="#jobs">EXPLORE JOBS ↗</a></div></header>
-<section class="hero"><div class="wrap"><div class="eyebrow">Assam opportunities, all in one place</div><h1>Find your next opportunity<br>in Assam.</h1><p>Discover recruitment updates from official Assam government and public-sector websites. Open the source notice to confirm full details and apply.</p><div class="search"><input id="q" placeholder="Search job title, department or keyword…" aria-label="Search jobs"><button id="searchBtn">Search</button></div></div></section>
-<main class="wrap" id="jobs"><div class="head"><div><div class="kicker">Recruitment watch</div><h2>Latest discovered notices</h2><div class="sub" id="updated">Checking update status…</div></div><button class="refresh" id="refresh">↻ Check now</button></div>
-<div class="status" id="status">Connecting to the job discovery service…</div><div class="jobs" id="list"><div class="empty">Loading job updates…</div></div>
-<div class="warning"><b>Important notice</b>Search results are discovery leads, not official confirmation of a vacancy. Always open the source, read the complete recruitment advertisement and verify eligibility, fees, dates and application instructions before applying. Axom Careers is an independent information portal.</div>
-</main><footer><div class="wrap"><b>Axom Careers</b><p>Helping job seekers discover recruitment information across Assam. Listings link to the original source wherever available.</p>© 2026 Axom Careers</div></footer>
-<script>
-let allJobs=[];
-
-<script>
-let allJobs = [];
-
-const list = document.getElementById("list");
-const statusBox = document.getElementById("status");
-
-const jobKeywords = [
-  "recruitment", "vacancy", "vacancies", "job",
-  "jobs", "hiring", "apply", "application",
-  "notification", "admit card", "exam",
-  "selection", "appointment", "career",
-  "teacher", "police", "constable", "grade iii",
-  "grade iv", "assam direct recruitment",
-  "apsc", "slprb", "nhm", "dme"
-];
-
-function esc(s) {
-  return String(s || "").replace(/[&<>"']/g, c => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  }[c]));
-}
-
-function isRelevant(job) {
-  const text = (
-    (job.title || "") + " " +
-    (job.description || "") + " " +
-    (job.organisation || "")
-  ).toLowerCase();
-
-  return jobKeywords.some(word => text.includes(word));
-}
-
-function render() {
-  const q = document.getElementById("q").value.toLowerCase().trim();
-
-  const items = allJobs.filter(j => {
-    const text = (
-      (j.title || "") + " " +
-      (j.organisation || "") + " " +
-      (j.description || "")
-    ).toLowerCase();
-
-    return isRelevant(j) && text.includes(q);
-  });
-
-  list.innerHTML = items.length
-    ? items.map(j => `
-      <article class="job">
-        <div class="jobtop">
-          <span class="source">JOB DISCOVERY</span>
-          <span class="date">
-            ${j.discoveredAt
-              ? new Date(j.discoveredAt).toLocaleDateString()
-              : "Recently found"}
-          </span>
-        </div>
-
-        <h3>${esc(j.title)}</h3>
-
-        <p class="desc">${esc(j.description)}</p>
-
-        <p class="desc">
-          <strong>Organisation:</strong>
-          ${esc(j.organisation || "Check original source")}
-        </p>
-
-        <div class="warning">
-          Unverified vacancy lead. Check the official employer
-          website before applying.
-        </div>
-
-        <div class="jobfoot">
-          <span class="domain">
-            ${esc(j.sourceDomain || "Search result")}
-          </span>
-
-          <a class="apply"
-             href="${esc(j.url)}"
-             target="_blank"
-             rel="noopener noreferrer">
-             Open result ↗
-          </a>
-        </div>
-      </article>
-    `).join("")
-    : '<div class="empty">No matching recruitment results found. Try another keyword.</div>';
-}
-
-async function load() {
-  try {
-    const response = await fetch("/api/jobs");
-    if (!response.ok) throw new Error("Server error");
-
-    const data = await response.json();
-
-    allJobs = data.jobs || [];
-
-    const relevantCount = allJobs.filter(isRelevant).length;
-
-    statusBox.textContent =
-      "Free job discovery is connected. " +
-      relevantCount +
-      " recruitment-related result(s) found. " +
-      "Please verify every vacancy on the official employer website.";
-
-    document.getElementById("updated").textContent =
-      relevantCount
-        ? relevantCount + " relevant results found. Last check: " +
-          new Date().toLocaleString()
-        : "No relevant job results found yet.";
-
-    render();
-
-  } catch (error) {
-    statusBox.textContent =
-      "Unable to connect to the job discovery service.";
-
-    list.innerHTML =
-      '<div class="empty">Please try again later.</div>';
-  }
-}
-
-document.getElementById("refresh").onclick = async () => {
-  const button = document.getElementById("refresh");
-
-  button.disabled = true;
-  button.textContent = "Checking...";
-
-  try {
-    const response = await fetch("/api/refresh", {
-      method: "POST"
-    });
-
-    const data = await response.json();
-
-    if (!response.ok) throw new Error(data.error || "Refresh failed");
-
-    await load();
-
-  } catch (error) {
-    statusBox.textContent = error.message;
-
-  } finally {
-    button.disabled = false;
-    button.textContent = "↻ Check now";
-  }
-};
-
-document.getElementById("searchBtn").onclick = render;
-
-document.getElementById("q").addEventListener("input", render);
-
-load();
-
-setInterval(load, 5 * 60 * 1000);
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Find the latest Assam government jobs, private jobs, admit cards, results, admissions and scholarship updates. Browse Axom Careers and open original notifications.">
+<meta name="keywords" content="Assam jobs, Assam government jobs, latest jobs in Assam, Assam recruitment, admit card, Assam results, AssamCareer updates">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<link rel="canonical" href="https://axom-careers.onrender.com/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Axom Careers | Latest Assam Job & Education Updates">
+<meta property="og:description" content="Discover Assam jobs, recruitment notifications, admit cards, results and education updates in one place.">
+<meta property="og:url" content="https://axom-careers.onrender.com/">
+<meta name="theme-color" content="#104b36">
+<title>Axom Careers | Latest Assam Job & Education Updates</title>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebSite","name":"Axom Careers","url":"https://axom-careers.onrender.com/","description":"Assam job and education update information portal","potentialAction":{"@type":"SearchAction","target":"https://axom-careers.onrender.com/?q={search_term_string}","query-input":"required name=search_term_string"}}
 </script>
-
-</script></body></html>
+<style>
+:root{--green:#125b40;--deep:#0b3829;--mint:#eaf4ed;--gold:#f2c35e;--ink:#17251e;--muted:#68766e;--bg:#f5f8f5;--line:#e1e9e2;--white:#fff}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif}.wrap{width:min(1120px,calc(100% - 32px));margin:auto}
+header{background:#fff;border-bottom:1px solid var(--line)}.nav{height:68px;display:flex;align-items:center;justify-content:space-between;gap:12px}.brand{font-weight:900;font-size:20px;color:var(--deep);display:flex;align-items:center;gap:10px}.mark{width:38px;height:38px;border-radius:12px;background:var(--green);color:white;display:grid;place-items:center;font-size:21px}.nav a{font-size:12px;font-weight:800;color:var(--green);text-decoration:none}
+.hero{background:radial-gradient(circle at 85% 15%,#267451 0,transparent 30%),linear-gradient(120deg,#0b3829,#176b49);color:#fff;padding:48px 0 42px}.eyebrow{font-size:10px;text-transform:uppercase;letter-spacing:1.8px;color:#f5d58f;font-weight:850}.hero h1{font-size:clamp(34px,5vw,54px);line-height:1.08;letter-spacing:-1.8px;margin:13px 0}.hero p{max-width:680px;color:#d7e9dd;line-height:1.7;font-size:14px;margin:0}.searchbar{display:flex;gap:8px;max-width:720px;background:#fff;padding:7px;border-radius:13px;margin-top:23px}.searchbar input{border:0;outline:0;flex:1;min-width:0;padding:12px;font-size:14px;color:var(--ink)}button,select{font:inherit}.searchbar button{border:0;border-radius:9px;background:var(--gold);padding:0 18px;font-weight:850;color:#29301f;cursor:pointer}
+main{padding:30px 0 60px}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:25px}.stat{background:#fff;border:1px solid var(--line);border-radius:13px;padding:14px}.stat strong{display:block;color:var(--green);font-size:22px}.stat span{font-size:11px;color:var(--muted)}.sectionhead{display:flex;justify-content:space-between;align-items:end;gap:12px;margin:25px 0 15px}.kicker{font-size:10px;letter-spacing:1.5px;text-transform:uppercase;color:var(--green);font-weight:900}h2{font-size:24px;letter-spacing:-.7px;margin:5px 0}.small{font-size:11px;color:var(--muted);line-height:1.6}.refresh{background:var(--green);border:0;color:white;border-radius:9px;padding:11px 14px;font-size:11px;font-weight:850;cursor:pointer}.refresh:disabled{opacity:.6;cursor:wait}.status{background:#edf5ef;border:1px solid #d8e8db;color:#3e6249;border-radius:11px;padding:12px 14px;font-size:11px;line-height:1.6;margin-bottom:17px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 17px}.filters button{border:1px solid var(--line);background:white;color:#4d5d52;padding:8px 12px;border-radius:999px;font-size:11px;font-weight:750;cursor:pointer}.filters button.active{background:var(--green);border-color:var(--green);color:white}.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.card{background:white;border:1px solid var(--line);border-radius:14px;padding:17px;min-width:0;box-shadow:0 3px 12px #173d1d08}.cardtop{display:flex;justify-content:space-between;gap:8px;align-items:center}.tag{display:inline-block;background:var(--mint);color:var(--green);border-radius:5px;padding:5px 7px;font-size:9px;font-weight:900;text-transform:uppercase;letter-spacing:.3px}.date{font-size:10px;color:var(--muted)}.card h3{font-size:16px;line-height:1.4;margin:12px 0 7px}.card p{font-size:11px;line-height:1.65;color:var(--muted);margin:0 0 12px;overflow-wrap:anywhere}.meta{font-size:10px;color:#53645a;margin-bottom:12px}.cardfoot{border-top:1px solid #edf1ed;padding-top:11px;display:flex;align-items:center;justify-content:space-between;gap:10px}.origin{font-size:10px;color:var(--muted);overflow-wrap:anywhere}.open{display:inline-block;background:var(--green);color:white;text-decoration:none;padding:9px 12px;border-radius:8px;font-size:10px;font-weight:850;white-space:nowrap}.empty{grid-column:1/-1;background:#fff;border:1px dashed #c9d8cc;border-radius:13px;padding:30px;text-align:center;color:var(--muted);font-size:12px}.notice{background:#fff7e7;border:1px solid #f0dfb9;color:#6b511f;border-radius:11px;padding:14px;margin-top:24px;font-size:11px;line-height:1.65}.notice b{display:block;margin-bottom:4px}.source-note{margin:10px 0 0;color:var(--muted);font-size:10px;line-height:1.6}footer{background:var(--deep);color:#e0eee4;padding:25px 0;font-size:11px}footer p{color:#bad0c1;line-height:1.7;max-width:700px}footer a{color:#f3d48b}
+@media(max-width:680px){.cards{grid-template-columns:1fr}.stats{gap:7px}.stat{padding:11px}.stat strong{font-size:19px}.hero{padding:40px 0 35px}.sectionhead{align-items:start;flex-direction:column}.nav{height:62px}.brand{font-size:18px}.searchbar button{padding:0 12px}}
+</style>
+</head>
+<body>
+<header><div class="wrap nav"><div class="brand"><span class="mark">অ</span>Axom Careers</div><a href="#updates">LATEST UPDATES ↗</a></div></header>
+<section class="hero"><div class="wrap"><div class="eyebrow">Assam opportunities, all in one place</div><h1>Your next opportunity<br>starts here.</h1><p>Explore Assam government and private job notifications, admit cards, results, admissions and scholarship updates. Find the information and open the original source before taking action.</p><div class="searchbar"><input id="q" type="search" placeholder="Search job, department, admit card or result…" aria-label="Search updates"><button id="searchBtn">Search</button></div></div></section>
+<main class="wrap" id="updates">
+<div class="stats"><div class="stat"><strong id="jobCount">—</strong><span>Official-source job notices</span></div><div class="stat"><strong id="updateCount">—</strong><span>AssamCareer updates</span></div><div class="stat"><strong id="lastScan">—</strong><span>Last automatic check</span></div></div>
+<div class="status" id="status">Connecting to Axom Careers…</div>
+<div class="sectionhead"><div><div class="kicker">Recruitment watch</div><h2>Official-source job notices</h2><div class="small">Recruitment documents discovered on monitored organisation websites.</div></div><button class="refresh" id="refresh">↻ Check for updates</button></div>
+<div class="cards" id="officialList"><div class="empty">Loading official-source notices…</div></div>
+<div class="sectionhead"><div><div class="kicker">Partner source feed</div><h2>Latest from AssamCareer.com</h2><div class="small">Short summaries and links to original AssamCareer.com posts.</div></div></div>
+<div class="filters" id="filters">
+<button class="active" data-category="All">All updates</button><button data-category="Jobs">Jobs</button><button data-category="Admit Cards">Admit cards</button><button data-category="Results">Results</button><button data-category="Admissions">Admissions</button><button data-category="Scholarships">Scholarships</button><button data-category="Exams">Exams</button><button data-category="Other Updates">Other</button>
+</div>
+<div class="cards" id="updatesList"><div class="empty">Loading AssamCareer.com updates…</div></div>
+<p class="source-note">AssamCareer.com is an independent third-party information source. Axom Careers displays brief summaries and links to its original posts; it does not reproduce complete articles.</p>
+<div class="notice"><b>Important information for applicants</b>Listings are information leads and are not a guarantee that an application is open. Always read the original advertisement or official notification. Confirm eligibility, vacancies, fees, dates, selection process and application instructions on the recruiting organisation's official website before applying.</div>
+</main>
+<footer><div class="wrap"><b>Axom Careers</b><p>An independent Assam job and education update portal. Information is collected from monitored official organisation websites and linked third-party sources. Always verify details with the original notification.</p><a href="https://www.assamcareer.com/p/latest-updates.html" target="_blank" rel="noopener">Visit AssamCareer.com ↗</a><p>© 2026 Axom Careers</p></div></footer>
+<script>
+let officialJobs=[];let externalUpdates=[];let activeCategory="All";
+const $=id=>document.getElementById(id);
+function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function safeLink(v){try{const u=new URL(v);return ["http:","https:"].includes(u.protocol)?u.href:"#";}catch{return "#";}}
+function fmtDate(v){if(!v)return "Date not provided";const d=new Date(v);return Number.isNaN(d.getTime())?"Date not provided":d.toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric"});}
+function card(item,sourceLabel,isOfficial){const url=safeLink(item.url);const date=item.publishedAt||item.dateFound||item.discoveredAt;const category=isOfficial?"Official-source notice":(item.category||"AssamCareer update");const desc=(item.description||"Open the original source for complete details.").slice(0,620);return `<article class="card"><div class="cardtop"><span class="tag">${esc(category)}</span><span class="date">${esc(fmtDate(date))}</span></div><h3>${esc(item.title||"Update")}</h3><p>${esc(desc)}</p><div class="meta">${isOfficial?"Organisation: "+esc(item.organisation||"See source notice"):"Source: AssamCareer.com"}</div><div class="cardfoot"><span class="origin">${esc(sourceLabel)}</span><a class="open" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Read original ↗</a></div></article>`;}
+function renderOfficial(){const q=$("q").value.toLowerCase().trim();const rows=officialJobs.filter(x=>(`${x.title||""} ${x.organisation||""} ${x.description||""}`).toLowerCase().includes(q));$("officialList").innerHTML=rows.length?rows.map(x=>card(x,"Official organisation website",true)).join(""):'<div class="empty">No matching official-source job notices found.</div>';$("jobCount").textContent=officialJobs.length;}
+function renderUpdates(){const q=$("q").value.toLowerCase().trim();const rows=externalUpdates.filter(x=>(activeCategory==="All"||x.category===activeCategory)&&(`${x.title||""} ${x.description||""} ${x.category||""}`).toLowerCase().includes(q));$("updatesList").innerHTML=rows.length?rows.map(x=>card(x,"AssamCareer.com",false)).join(""):'<div class="empty">No matching updates in this category. Try another filter or keyword.</div>';$("updateCount").textContent=externalUpdates.length;}
+function render(){renderOfficial();renderUpdates();}
+async function load(){try{const [a,b,c]=await Promise.all([fetch("/api/jobs"),fetch("/api/updates"),fetch("/api/health")]);if(!a.ok||!b.ok||!c.ok)throw new Error("Server response error");const jobsData=await a.json();const updateData=await b.json();const health=await c.json();officialJobs=jobsData.jobs||[];externalUpdates=updateData.updates||[];const when=health.lastChecked?new Date(health.lastChecked).toLocaleString("en-IN"):"Not checked yet";$('lastScan').textContent=health.lastChecked?new Date(health.lastChecked).toLocaleDateString("en-IN"):"Pending";const ac=health.monitoring?.assamCareer;$("status").textContent=`Service: ${health.status}. Official sources connected in latest scan: ${health.monitoring?.checked??"—"}/${health.monitoredSources}. AssamCareer.com feed: ${ac?.status||"Not checked"}. Last scan: ${when}.`;render();}catch(e){$("status").textContent="Unable to connect to the update service. Please try again later.";}}
+$("searchBtn").addEventListener("click",render);$("q").addEventListener("input",render);
+$("filters").addEventListener("click",e=>{const b=e.target.closest("button[data-category]");if(!b)return;activeCategory=b.dataset.category;$("filters").querySelectorAll("button").forEach(x=>x.classList.toggle("active",x===b));renderUpdates();});
+$("refresh").addEventListener("click",async()=>{const b=$("refresh");b.disabled=true;b.textContent="Checking…";$("status").textContent="A fresh check has started. This may take a few minutes.";try{const r=await fetch("/api/refresh",{method:"POST"});if(!r.ok)throw new Error("Could not start refresh");await new Promise(resolve=>setTimeout(resolve,1800));await load();}catch(e){$("status").textContent=e.message;}finally{b.disabled=false;b.textContent="↻ Check for updates";}});
+load();setInterval(load,5*60*1000);
+</script>
+</body>
+</html>
