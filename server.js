@@ -8,7 +8,7 @@ const pdfParse = require("pdf-parse");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const VERSION = "12.0";
+const VERSION = "13.0";
 const DATA_DIR = path.join(__dirname, "data");
 const DATA_FILE = path.join(DATA_DIR, "jobs.json");
 const UPDATES_FILE = path.join(DATA_DIR, "assamcareer-updates.json");
@@ -85,7 +85,7 @@ async function fetchPage(url) {
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
   try {
     const response = await fetch(url, { redirect: "follow", signal: controller.signal, headers: {
-      "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/12.0; +https://axom-careers.onrender.com)",
+      "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/13.0; +https://axom-careers.onrender.com)",
       "Accept": "text/html,application/xhtml+xml,application/atom+xml,application/rss+xml,application/pdf,*/*",
       "Accept-Language": "en-IN,en;q=0.9"
     }});
@@ -292,6 +292,53 @@ app.get("/api/refresh",startRefresh); app.post("/api/refresh",startRefresh);
 app.get("/api/sources",(req,res)=>res.json({ total:SOURCES.length+1, sources:[...SOURCES.map(s=>({name:s.name,pages:s.pages})),{name:"AssamCareer.com",pages:[...ASSAMCAREER_FEEDS,ASSAMCAREER_LATEST]}] }));
 app.get("/api/status",(req,res)=>res.json({status:"running",version:VERSION,refreshInProgress:refreshRunning,lastChecked,monitoring}));
 app.use((err,req,res,next)=>{ console.error("Server error:",err); res.status(500).json({error:"Internal server error",message:err.message}); });
+function htmlEscape(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function pageShell(title, description, body) {
+  const t = htmlEscape(title);
+  const d = htmlEscape(description);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="${d}"><meta name="robots" content="index,follow"><link rel="canonical" href="https://axom-careers.onrender.com${htmlEscape(arguments[3] || "/")}"><title>${t} | Axom Careers</title><style>body{margin:0;background:#f5f8f5;color:#1c2b22;font:16px/1.7 system-ui,Arial}.wrap{max-width:850px;margin:auto;padding:24px 18px}header,footer{background:#0c402e;color:#fff;padding:16px}header a,footer a{color:#f4d48b;text-decoration:none}.paper{background:white;border:1px solid #e0e9e1;border-radius:16px;padding:clamp(20px,5vw,42px);margin:24px 0}h1{line-height:1.2;font-size:clamp(28px,5vw,42px)}h2{margin-top:28px}p,li{color:#53645a}.meta{font-size:13px;color:#718078}.btn{display:inline-block;background:#126746;color:white;padding:10px 15px;border-radius:8px;text-decoration:none;font-weight:700}.small{font-size:13px;color:#718078}.back{display:inline-block;margin:14px 0}</style></head><body><header><div class="wrap"><a href="/"><strong>অ Axom Careers</strong></a>　<a href="/">Home</a>　<a href="/about">About</a>　<a href="/contact">Contact</a></div></header><main class="wrap"><article class="paper">${body}</article></main><footer><div class="wrap">Axom Careers · Independent Assam career information portal<br><a href="/privacy-policy">Privacy</a> · <a href="/disclaimer">Disclaimer</a> · <a href="/terms">Terms</a></div></footer></body></html>`;
+}
+function sendInfoPage(res, title, description, body, route) {
+  const html = pageShell(title, description, body, route);
+  res.type("html").send(html);
+}
+
+// Individual article pages keep readers on Axom Careers and provide indexable URLs.
+app.get("/notice/:id", (req, res) => {
+  const item = jobs.find(x => x.id === req.params.id);
+  if (!item) return res.status(404).send(pageShell("Notice not found", "This notice is no longer available.", '<h1>Notice not found</h1><p>Please browse the latest notices.</p><a class="btn" href="/">Back to Axom Careers</a>', req.path));
+  const title = item.title || "Recruitment notice";
+  const description = (item.description || "Read the recruitment information and verify it with the official notification.").slice(0,155);
+  const body = `<a class="back" href="/">← Back to Axom Careers</a><p class="meta">Official-source recruitment notice · ${htmlEscape(item.organisation || "Recruiting organisation")}</p><h1>${htmlEscape(title)}</h1><h2>Recruitment information</h2><p>${htmlEscape(item.description || "The available source document did not provide readable text. Open the original notice for full details.")}</p><h2>Before applying</h2><p>Check the original notification for post names, vacancies, qualifications, age limit, salary, application fee, important dates and selection process. Details can change, so rely on the latest official notice.</p><p class="small">This page presents extracted information from a monitored official source. Please read the complete official notification before applying.</p><p><a class="btn" href="${htmlEscape(item.url)}" target="_blank" rel="noopener noreferrer">Open official notification ↗</a></p><p class="small">Source: ${htmlEscape(item.sourceDomain || item.organisation || "Official website")}</p>`;
+  res.type("html").send(pageShell(title, description, body, req.path));
+});
+
+app.get("/updates/:id", (req, res) => {
+  const item = assamCareerUpdates.find(x => x.id === req.params.id);
+  if (!item) return res.status(404).send(pageShell("Update not found", "This update is no longer available.", '<h1>Update not found</h1><p>This update may have been removed. Please browse the latest updates.</p><a class="btn" href="/">Back to Axom Careers</a>', req.path));
+  const title = item.title || "Career update";
+  const description = (item.description || "Read this Assam career and education update.").slice(0, 155);
+  const published = item.publishedAt ? new Date(item.publishedAt).toLocaleDateString("en-IN", {day:"numeric",month:"long",year:"numeric"}) : "Not provided by source";
+  const body = `<a class="back" href="/">← Back to latest updates</a><p class="meta">${htmlEscape(item.category || "Career update")} · Source: AssamCareer.com</p><h1>${htmlEscape(title)}</h1><p class="meta">Published: ${htmlEscape(published)}</p><h2>About this update</h2><p>${htmlEscape(item.description || "A new update was listed by AssamCareer.com. The source preview did not provide a detailed description.")}</p><h2>What should readers check?</h2><ul><li>Read the complete notification and check its publication date.</li><li>Confirm eligibility, important dates, fees and instructions from the responsible organisation.</li><li>For recruitment, confirm the vacancy and application process on the official employer website.</li></ul><p class="small">This is an independently prepared summary based on the available source listing. Axom Careers has not independently verified this update and does not reproduce the complete original article.</p><p><a class="btn" href="${htmlEscape(item.url)}" target="_blank" rel="noopener noreferrer">Open source information ↗</a></p><p class="small">Source: AssamCareer.com · ${htmlEscape(item.sourceDomain || "www.assamcareer.com")}</p>`;
+  const html = pageShell(title, description, body, req.path);
+  res.type("html").send(html);
+});
+
+app.get("/about", (req,res) => sendInfoPage(res,"About Axom Careers","Learn about Axom Careers, an independent portal sharing Assam job and education updates.",`<h1>About Axom Careers</h1><p>Axom Careers is an independent information portal created to help people discover employment, recruitment, admit card, result, admission, examination and scholarship updates relevant to Assam.</p><p>We organise publicly available information into readable summaries and link readers to the relevant source or official notification so they can verify details before taking action.</p><h2>Our approach</h2><ul><li>Present information in clear, accessible language.</li><li>Identify the source of each update.</li><li>Distinguish source listings from independently verified official notices.</li><li>Encourage applicants to confirm eligibility, dates, fees and instructions with the responsible organisation.</li></ul><p>Axom Careers is not a government website and is not affiliated with any government department, recruitment board or AssamCareer.com.</p>`,"/about"));
+app.get("/contact", (req,res) => sendInfoPage(res,"Contact Axom Careers","Contact information for Axom Careers.",`<h1>Contact Axom Careers</h1><p>For corrections, broken links, source attribution or general feedback, please contact the website administrator through the contact method published by the website owner.</p><p><strong>Administrator email:</strong> This contact address has not yet been supplied by the website owner. It should be added here before applying for advertising services.</p><p>If you report an update, include its page title and source URL so it can be identified accurately.</p>`,"/contact"));
+app.get("/privacy-policy", (req,res) => sendInfoPage(res,"Privacy Policy","Privacy information for visitors to Axom Careers.",`<h1>Privacy Policy</h1><p>This page explains, in general terms, how Axom Careers handles visitor information. The site owner should review and update this policy to match the services actually enabled on the website.</p><h2>Information and server logs</h2><p>The hosting provider may process technical information such as IP address, browser type, request time and error logs to operate, secure and troubleshoot the website. Axom Careers does not currently ask visitors to create accounts or submit sensitive personal information.</p><h2>Cookies and advertising</h2><p>Third-party services, including analytics or advertising providers, may use cookies or similar technologies if those services are added. If Google AdSense is enabled, Google and its partners may use cookies to serve, measure and personalise ads subject to the visitor's settings and applicable Google policies.</p><h2>External websites</h2><p>Links to external websites are provided for reference. Their privacy practices are controlled by those websites, not Axom Careers.</p><h2>Policy updates</h2><p>This policy may be updated when website features change. The latest version will be published on this page.</p><p><strong>Before enabling AdSense:</strong> the owner must verify this policy against Google's current requirements and add any required consent or cookie controls for the visitors' locations.</p>`,"/privacy-policy"));
+app.get("/disclaimer", (req,res) => sendInfoPage(res,"Disclaimer","Important information about the accuracy and use of listings on Axom Careers.",`<h1>Disclaimer</h1><p>Axom Careers is an independent information portal. It is not owned, operated, authorised or endorsed by the Government of Assam, the Government of India, any recruitment board, educational institution or third-party source mentioned on this website.</p><p>Information is collected from public webpages and source listings and may be incomplete, delayed or changed by the original publisher. A listing on Axom Careers is not confirmation that a vacancy, examination, admission or application is currently open.</p><p>Readers must verify the original notification, eligibility, age limits, fees, dates, vacancies and application instructions with the responsible organisation before applying or making decisions.</p><p>Axom Careers is not responsible for changes, errors, omissions or decisions made based on information on this website. External links lead to websites operated by others.</p>`,"/disclaimer"));
+app.get("/terms", (req,res) => sendInfoPage(res,"Terms and Conditions","Terms for using Axom Careers.",`<h1>Terms and Conditions</h1><p>By using Axom Careers, visitors agree to use the information for lawful, personal and informational purposes.</p><h2>Use of information</h2><p>Visitors should independently verify all important details with the original publisher or responsible organisation. Axom Careers does not guarantee the completeness, accuracy or continued availability of third-party information.</p><h2>External links</h2><p>External websites are outside our control. Visiting them is at the visitor's discretion and subject to their terms and policies.</p><h2>Website availability</h2><p>We may update, suspend or change website features without notice. Free hosting services may experience downtime or temporary data loss.</p><h2>Changes</h2><p>These terms may be updated as the website develops. Continued use after changes are published constitutes acceptance of the updated terms.</p>`,"/terms"));
+
+app.get("/robots.txt", (req,res) => { res.type("text/plain").send("User-agent: *\nAllow: /\nDisallow: /api/\nSitemap: https://axom-careers.onrender.com/sitemap.xml\n"); });
+app.get("/sitemap.xml", (req,res) => {
+  const urls = ["/","/about","/contact","/privacy-policy","/disclaimer","/terms",...jobs.map(x=>`/notice/${encodeURIComponent(x.id)}`),...assamCareerUpdates.map(x=>`/updates/${encodeURIComponent(x.id)}`)];
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls.map(u=>`<url><loc>https://axom-careers.onrender.com${htmlEscape(u)}</loc></url>`).join("")}</urlset>`;
+  res.type("application/xml").send(xml);
+});
+
 app.listen(PORT,()=>{
   console.log(`Axom Careers ${VERSION} running on port ${PORT}`);
   setTimeout(()=>{ if(!refreshRunning) discoverJobs().catch(e=>console.error("Initial scan error:",e)); },15000);
