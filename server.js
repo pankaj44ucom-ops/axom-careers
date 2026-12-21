@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const express = require("express");
@@ -14,7 +13,7 @@ const PORT = process.env.PORT || 3000;
 const BASE_URL = (process.env.BASE_URL || "https://axom-careers.onrender.com").replace(/\/$/, "");
 const BRAVE_API_KEY = process.env.BRAVE_SEARCH_API_KEY || "";
 const REFRESH_TOKEN = process.env.REFRESH_TOKEN || "";
-const VERSION = "20.0";
+const VERSION = "21.0";
 
 const DATA_DIR = path.join(__dirname, "data");
 const PUBLIC_DIR = path.join(__dirname, "public");
@@ -87,7 +86,8 @@ const RECRUITMENT_WORDS = [
   "application invited", "online application", "apply online",
   "walk-in interview", "walk in interview", "engagement",
   "appointment", "selection", "grade iii", "grade-iii",
-  "grade iv", "grade-iv", "employment notice", "career opportunity"
+  "grade iv", "grade-iv", "employment notice", "career opportunity",
+  "posts", "post of", "job notification"
 ];
 
 const STRONG_RECRUITMENT_WORDS = [
@@ -104,8 +104,7 @@ const GENERIC_PAGE_WORDS = [
   "job chart and responsibilities", "about us", "vision and mission",
   "functions and objectives", "history of the department",
   "contact us", "website information", "privacy policy",
-  "sitemap", "latest updates", "admission", "books",
-  "scholarship", "submit job", "private job", "result", "admit card"
+  "sitemap", "latest updates", "submit job"
 ];
 
 const BLOCKED_HOSTS = new Set([
@@ -161,8 +160,11 @@ function cleanText(value = "") {
 
 function escapeHTML(value = "") {
   return String(value).replace(/[&<>"']/g, char => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;",
-    '"': "&quot;", "'": "&#39;"
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
   })[char]);
 }
 
@@ -204,20 +206,23 @@ function isPDF(url, contentType = "") {
     /application\/pdf/i.test(contentType || "");
 }
 
-/* More detailed network diagnostics.
-   SSL verification is deliberately never disabled. */
-function describeFetchError(error) {
+function getErrorChain(error) {
   const chain = [];
   let current = error;
 
-  for (let i = 0; current && i < 5; i++) {
-    const code = current.code || "";
-    const message = current.message || String(current);
-
-    chain.push({ code, message });
+  for (let i = 0; current && i < 6; i++) {
+    chain.push({
+      code: current.code || "",
+      message: current.message || String(current)
+    });
     current = current.cause;
   }
 
+  return chain;
+}
+
+function describeFetchError(error) {
+  const chain = getErrorChain(error);
   const codes = chain.map(item => item.code).filter(Boolean);
   const messages = chain.map(item => item.message).filter(Boolean);
   const code = codes[0] || "";
@@ -257,18 +262,13 @@ function describeFetchError(error) {
 }
 
 function isRetryableNetworkError(error) {
-  const codes = [];
-  let current = error;
-
-  for (let i = 0; current && i < 5; i++) {
-    if (current.code) codes.push(current.code);
-    current = current.cause;
-  }
+  const codes = getErrorChain(error).map(item => item.code);
 
   return [
     "ETIMEDOUT",
     "EAI_AGAIN",
     "ECONNRESET",
+    "ECONNREFUSED",
     "UND_ERR_CONNECT_TIMEOUT",
     "UND_ERR_HEADERS_TIMEOUT",
     "UND_ERR_SOCKET",
@@ -281,9 +281,7 @@ function wait(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-/* Retries temporary network failures only.
-   Certificate errors and blocked redirects are not bypassed. */
-async function requestWithRetry(url, timeoutMs, maxBytes) {
+async function requestWithRetry(url, timeoutMs) {
   let lastError;
 
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -296,26 +294,30 @@ async function requestWithRetry(url, timeoutMs, maxBytes) {
         redirect: "manual",
         signal: controller.signal,
         headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/20.0; +https://axom-careers.onrender.com)",
+          "User-Agent": "Mozilla/5.0 (compatible; AxomCareersBot/21.0; +https://axom-careers.onrender.com)",
           "Accept": "text/html,application/pdf,application/xml,text/xml,application/atom+xml,application/rss+xml,*/*",
           "Accept-Language": "en-IN,en;q=0.9"
         }
       });
 
-      if (!response.ok && [408, 425, 429, 500, 502, 503, 504].includes(response.status)) {
-        throw new Error(`Temporary HTTP ${response.status} response from ${url}`);
+      if (
+        [408, 425, 429, 500, 502, 503, 504].includes(response.status)
+      ) {
+        const temporaryError = new Error(`Temporary HTTP ${response.status}`);
+        temporaryError.retryable = true;
+        throw temporaryError;
       }
 
       return response;
     } catch (error) {
       lastError = error;
 
-      if (attempt >= 3 || !isRetryableNetworkError(error)) {
-        throw error;
-      }
+      const retryable = error.retryable || isRetryableNetworkError(error);
+
+      if (attempt >= 3 || !retryable) throw error;
 
       console.warn(
-        `Temporary connection problem. Retry ${attempt}/2 for ${url}:`,
+        `Retry ${attempt}/2 for ${url}:`,
         describeFetchError(error)
       );
 
@@ -349,10 +351,11 @@ async function fetchPage(url, options = {}) {
     let response;
 
     try {
-      response = await requestWithRetry(current, timeoutMs, maxBytes);
+      response = await requestWithRetry(current, timeoutMs);
     } catch (error) {
       throw new Error(
-        `Network request failed for ${current}: ${describeFetchError(error)}`
+        `Network request failed for ${current}: ${describeFetchError(error)}`,
+        { cause: error }
       );
     }
 
@@ -362,7 +365,6 @@ async function fetchPage(url, options = {}) {
       if (!location) throw new Error("Redirect without location");
 
       const next = safeURL(location, current);
-
       if (!next) throw new Error("Unsafe redirect");
 
       current = next;
@@ -435,6 +437,17 @@ function extractLinks(html, pageURL) {
 function extractPageTitle(html) {
   const match = String(html || "").match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   return match ? cleanText(match[1]) : "";
+}
+
+function extractArticleHeading(html) {
+  const h1 = String(html || "").match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
+  if (h1) return cleanText(h1[1]);
+
+  const og = String(html || "").match(
+    /<meta\b[^>]*(?:property|name)=["']og:title["'][^>]*content=["']([^"']+)["']/i
+  );
+
+  return og ? cleanText(og[1]) : "";
 }
 
 function recruitmentScore(text) {
@@ -587,10 +600,6 @@ function extractRecruitmentDetails(text, links = [], pageURL = "", documentURL =
 
   const directPDF = isPDF(documentURL) ? documentURL : "";
 
-  const pdfUrl = safeURL(pdfLink?.url || directPDF || "");
-  const notificationUrl = safeURL(notificationLink?.url || directPDF || "");
-  const applyUrl = safeURL(applyLink?.url || "");
-
   return {
     postName,
     vacancies,
@@ -601,9 +610,9 @@ function extractRecruitmentDetails(text, links = [], pageURL = "", documentURL =
     startDate,
     lastDate,
     selectionProcess,
-    applyUrl,
-    notificationUrl,
-    pdfUrl
+    applyUrl: safeURL(applyLink?.url || ""),
+    notificationUrl: safeURL(notificationLink?.url || directPDF || ""),
+    pdfUrl: safeURL(pdfLink?.url || directPDF || "")
   };
 }
 
@@ -984,8 +993,13 @@ function decodeXML(value = "") {
 
 function xmlTag(block, names) {
   for (const name of names) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
     const match = block.match(
-      new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)<\\/${name}>`, "i")
+      new RegExp(
+        `<(?:[\\w.-]+:)?${escaped}\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${escaped}\\s*>`,
+        "i"
+      )
     );
 
     if (match) return cleanText(decodeXML(match[1]));
@@ -994,50 +1008,76 @@ function xmlTag(block, names) {
   return "";
 }
 
+function extractFeedLink(block) {
+  const links = [...block.matchAll(/<link\b([^>]*)\/?>/gi)];
+
+  if (!links.length) return "";
+
+  const preferred = links.find(match => {
+    const attrs = match[1];
+
+    return (
+      !/\brel=["'](?:self|hub)["']/i.test(attrs) &&
+      !/\btype=["']application\/atom\+xml["']/i.test(attrs)
+    );
+  }) || links[0];
+
+  const href = preferred[1].match(/\bhref=["']([^"']+)["']/i);
+
+  if (href) return decodeXML(href[1]);
+
+  return cleanText(decodeXML(preferred[0].replace(/<\/?link[^>]*>/gi, "")));
+}
+
 function parseFeed(xml) {
   const items = [];
   const blocks = xml.match(/<(?:item|entry)\b[\s\S]*?<\/(?:item|entry)>/gi) || [];
 
   for (const block of blocks) {
     const title = xmlTag(block, ["title"]);
-    const description = xmlTag(block, ["description", "summary", "content"]);
-    const published = xmlTag(block, ["pubDate", "published", "updated"]);
+    const description = xmlTag(block, [
+      "description",
+      "summary",
+      "content",
+      "encoded"
+    ]);
+
+    const published = xmlTag(block, [
+      "pubDate",
+      "published",
+      "updated",
+      "date"
+    ]);
 
     let url = xmlTag(block, ["link"]);
 
-    // Atom feeds commonly store the URL in a link href attribute.
-    if (!url) {
-      const links = [...block.matchAll(/<link\b([^>]*)\/?>/gi)];
-
-      const preferred = links.find(match =>
-        !/\brel=["'](?:self|hub)["']/i.test(match[1])
-      ) || links[0];
-
-      const href = preferred?.[1]?.match(/\bhref=["']([^"']+)["']/i);
-      if (href) url = href[1];
-    }
+    if (!url) url = extractFeedLink(block);
 
     const safe = safeURL(url);
 
-    if (!safe || !hostAllowed(safe, ["assamcareer.com"])) continue;
+    if (!safe || !hostAllowed(safe, ASSAMCAREER_HOSTS)) continue;
     if (!isAssamCareerArticle(safe, title)) continue;
 
     const date = parseDate(published);
 
     if (date && date.getTime() < Date.now() - 550 * 86400000) continue;
+
     if (!isRecruitmentUpdate(title, description)) continue;
 
     items.push({
       id: makeId(safe),
       title: title || "Assam recruitment update",
+      originalTitle: title || "Assam recruitment update",
       organisation: "AssamCareer.com",
       category: "Jobs",
       description: summaryFromText(description, 1000),
+      originalDescription: summaryFromText(description, 1500),
       url: safe,
-      sourceDomain: "assamcareer.com",
+      sourceDomain: new URL(safe).hostname,
       publishedDate: published,
       dateFound: new Date().toISOString(),
       sourceType: "Secondary source",
+      feedEligible: true,
       verified: false,
       verificationStatus:
         "Independent recruitment update. This is a secondary source, not official verification."
@@ -1059,7 +1099,7 @@ function isAssamCareerArticle(url, title = "") {
     const parsed = new URL(url);
     const pathname = parsed.pathname.toLowerCase();
 
-    if (!hostAllowed(url, ["assamcareer.com"])) return false;
+    if (!hostAllowed(url, ASSAMCAREER_HOSTS)) return false;
 
     if (
       pathname === "/" ||
@@ -1082,38 +1122,69 @@ function isAssamCareerArticle(url, title = "") {
   }
 }
 
+/* Recruitment filtering uses the ORIGINAL feed information.
+   Enriched webpage footers and menus cannot disqualify an article. */
 function isRecruitmentUpdate(title, description = "") {
   const combined = `${title} ${description}`.toLowerCase();
 
   const excluded = [
-    "admission", "books", "scholarship", "submit job",
-    "private job", "privacy policy", "disclaimer",
-    "contact us", "about us", "sitemap", "job chart",
-    "responsibilities", "exam routine", "syllabus",
-    "answer key", "old question paper"
+    "privacy policy",
+    "disclaimer",
+    "contact us",
+    "about us",
+    "sitemap",
+    "job chart",
+    "responsibilities",
+    "submit job",
+    "old question paper"
   ];
 
   if (excluded.some(word => combined.includes(word))) return false;
 
   const positive = [
-    "recruitment", "vacancy", "vacancies", "posts",
-    "job notification", "apply online", "application",
-    "walk-in", "walk in interview", "advertisement",
-    "grade iii", "grade iv", "selection", "career"
+    "recruitment",
+    "vacancy",
+    "vacancies",
+    "posts",
+    "post of",
+    "job notification",
+    "apply online",
+    "application",
+    "walk-in",
+    "walk in interview",
+    "advertisement",
+    "grade iii",
+    "grade iv",
+    "selection",
+    "career"
   ];
 
   return positive.some(word => combined.includes(word));
 }
 
+function isValidStoredUpdate(item) {
+  if (!item || !item.url || !safeURL(item.url)) return false;
+
+  if (!isAssamCareerArticle(item.url, item.originalTitle || item.title || "")) {
+    return false;
+  }
+
+  const originalTitle = item.originalTitle || item.title || "";
+  const originalDescription =
+    item.originalDescription || item.description || "";
+
+  return item.feedEligible === true ||
+    isRecruitmentUpdate(originalTitle, originalDescription);
+}
+
 async function enrichAssamCareerArticle(item) {
   try {
     const page = await fetchPage(item.url, {
-      allowedHosts: ["assamcareer.com"],
+      allowedHosts: ASSAMCAREER_HOSTS,
       maxBytes: 5 * 1024 * 1024,
       timeoutMs: 15000
     });
 
-    const title = extractPageTitle(page.text) || item.title;
     const text = cleanText(page.text);
     const links = extractLinks(page.text, page.url);
 
@@ -1126,27 +1197,48 @@ async function enrichAssamCareerArticle(item) {
       );
     });
 
-    const details = extractRecruitmentDetails(text, articleLinks, page.url, "");
+    const details = extractRecruitmentDetails(
+      text,
+      articleLinks,
+      page.url,
+      ""
+    );
+
+    const heading = extractArticleHeading(page.text);
+    const pageTitle = extractPageTitle(page.text);
+
+    // Never replace a useful feed title with a generic website title.
+    const candidateTitle = heading || pageTitle;
+    const title = candidateTitle &&
+      isRecruitmentUpdate(candidateTitle, item.originalDescription || "")
+      ? candidateTitle
+      : (item.originalTitle || item.title);
 
     return {
       ...item,
       title,
-      description: summaryFromText(text, 1100),
-      postName: details.postName,
-      vacancies: details.vacancies,
-      qualification: details.qualification,
-      ageLimit: details.ageLimit,
-      salary: details.salary,
-      applicationFee: details.applicationFee,
-      startDate: details.startDate,
-      lastDate: details.lastDate,
-      selectionProcess: details.selectionProcess,
-      applyUrl: details.applyUrl,
-      notificationUrl: details.notificationUrl,
-      pdfUrl: details.pdfUrl,
+      originalTitle: item.originalTitle || item.title,
+      originalDescription: item.originalDescription || item.description,
+      description: summaryFromText(
+        item.originalDescription || item.description || text,
+        1000
+      ),
+      postName: details.postName || item.postName || "",
+      vacancies: details.vacancies || item.vacancies || "",
+      qualification: details.qualification || item.qualification || "",
+      ageLimit: details.ageLimit || item.ageLimit || "",
+      salary: details.salary || item.salary || "",
+      applicationFee: details.applicationFee || item.applicationFee || "",
+      startDate: details.startDate || item.startDate || "",
+      lastDate: details.lastDate || item.lastDate || "",
+      selectionProcess: details.selectionProcess || item.selectionProcess || "",
+      applyUrl: details.applyUrl || item.applyUrl || "",
+      notificationUrl: details.notificationUrl || item.notificationUrl || "",
+      pdfUrl: details.pdfUrl || item.pdfUrl || "",
       sourcePage: page.url,
       fullText: text.slice(0, 12000),
       sourceType: "Secondary source",
+      feedEligible: true,
       verified: false,
       verificationStatus:
         "Details extracted from AssamCareer.com. This is not independent official verification."
@@ -1158,13 +1250,56 @@ async function enrichAssamCareerArticle(item) {
       describeFetchError(error)
     );
 
-    return item;
+    // Preserve the valid feed record even when its page cannot be opened.
+    return {
+      ...item,
+      feedEligible: true,
+      sourceType: "Secondary source",
+      verified: false
+    };
   }
+}
+
+function mergeUpdate(oldItem, newItem) {
+  const merged = { ...oldItem };
+
+  for (const [key, value] of Object.entries(newItem)) {
+    if (
+      value !== undefined &&
+      value !== null &&
+      String(value).trim() !== ""
+    ) {
+      merged[key] = value;
+    }
+  }
+
+  // Preserve original feed evidence for future filtering.
+  merged.originalTitle =
+    oldItem.originalTitle || newItem.originalTitle || oldItem.title || newItem.title;
+
+  merged.originalDescription =
+    oldItem.originalDescription ||
+    newItem.originalDescription ||
+    oldItem.description ||
+    newItem.description;
+
+  merged.feedEligible =
+    oldItem.feedEligible === true || newItem.feedEligible === true;
+
+  merged.sourceType = "Secondary source";
+  merged.verified = false;
+
+  return merged;
 }
 
 async function importAssamCareer() {
   const existing = loadUpdates();
-  const known = new Set(existing.map(item => item.url));
+  const known = new Set(
+    existing
+      .filter(item => item && item.url)
+      .map(item => item.url)
+  );
+
   const found = [];
   const errors = [];
 
@@ -1184,8 +1319,9 @@ async function importAssamCareer() {
         }
       }
 
-      // A successful feed with no articles should not prevent
-      // the second feed format from being checked.
+      console.log(
+        `AssamCareer feed checked: ${feedURL}; valid articles: ${parsedItems.length}`
+      );
     } catch (error) {
       const message = describeFetchError(error);
       errors.push({ url: feedURL, error: message });
@@ -1193,7 +1329,7 @@ async function importAssamCareer() {
     }
   }
 
-  // Use the latest-updates page if feeds return no new articles.
+  // Use latest-updates only when feeds did not provide new records.
   if (!found.length) {
     try {
       const page = await fetchPage(ASSAMCAREER_LATEST, {
@@ -1211,15 +1347,19 @@ async function importAssamCareer() {
         const item = {
           id: makeId(link.url),
           title: link.text || "Assam recruitment update",
+          originalTitle: link.text || "Assam recruitment update",
           organisation: "AssamCareer.com",
           category: "Jobs",
           description:
             "Recruitment-related update discovered. Check the recruiting authority's official notification for complete details.",
+          originalDescription:
+            "Recruitment-related update discovered. Check the recruiting authority's official notification for complete details.",
           url: link.url,
-          sourceDomain: "assamcareer.com",
+          sourceDomain: new URL(link.url).hostname,
           publishedDate: "",
           dateFound: new Date().toISOString(),
           sourceType: "Secondary source",
+          feedEligible: true,
           verified: false,
           verificationStatus:
             "Independent recruitment update. Verify all details with the recruiting authority."
@@ -1237,38 +1377,36 @@ async function importAssamCareer() {
 
   const enriched = [];
 
-  for (const item of found.slice(0, 20)) {
+  for (const item of found.slice(0, 30)) {
     enriched.push(await enrichAssamCareerArticle(item));
   }
 
-  // Update older stored entries with newly extracted information.
-  const enrichedByURL = new Map(enriched.map(item => [item.url, item]));
   const combinedByURL = new Map();
 
+  // Keep previously saved valid updates.
   for (const oldItem of existing) {
-    if (!oldItem.url || !safeURL(oldItem.url)) continue;
-    if (!isAssamCareerArticle(oldItem.url, oldItem.title)) continue;
+    if (!isValidStoredUpdate(oldItem)) continue;
 
-    const updated = enrichedByURL.get(oldItem.url);
-
-    combinedByURL.set(
-      oldItem.url,
-      updated ? { ...oldItem, ...updated } : oldItem
-    );
-  }
-
-  for (const item of enriched) {
-    if (!item.url || !safeURL(item.url)) continue;
-    if (!isAssamCareerArticle(item.url, item.title)) continue;
-
-    combinedByURL.set(item.url, {
-      ...(combinedByURL.get(item.url) || {}),
-      ...item
+    combinedByURL.set(oldItem.url, {
+      ...oldItem,
+      sourceType: "Secondary source",
+      verified: false
     });
   }
 
+  // Merge new feed records without losing the original feed evidence.
+  for (const item of enriched) {
+    if (!isValidStoredUpdate(item)) continue;
+
+    const previous = combinedByURL.get(item.url);
+
+    combinedByURL.set(
+      item.url,
+      previous ? mergeUpdate(previous, item) : item
+    );
+  }
+
   const combined = [...combinedByURL.values()]
-    .filter(item => isRecruitmentUpdate(item.title, item.description))
     .sort((a, b) => {
       const dateA = parseDate(a.publishedDate)?.getTime() || 0;
       const dateB = parseDate(b.publishedDate)?.getTime() || 0;
@@ -1278,10 +1416,16 @@ async function importAssamCareer() {
 
   writeJSON(FILES.updates, combined);
 
+  console.log(
+    `AssamCareer import: ${found.length} new feed records, ${enriched.length} enriched, ${combined.length} total saved`
+  );
+
   return {
+    discoveredFromFeed: found.length,
     imported: enriched.length,
     total: combined.length,
-    rejectedOrFiltered: Math.max(0, existing.length - combined.length),
+    previouslyStored: existing.length,
+    rejectedOrFiltered: Math.max(0, existing.length + enriched.length - combined.length),
     errors: errors.length,
     errorDetails: errors
   };
@@ -1525,7 +1669,7 @@ app.get("/updates/:id", (req, res) => {
   }
 
   const body = `
-    <div class="notice-label">ASSAM RECRUITMENT UPDATE</div>
+    <div class="notice-label">ASSAM RECRUITMENT UPDATE · SECONDARY SOURCE</div>
     <h1>${escapeHTML(item.title)}</h1>
     <p class="muted">
       ${escapeHTML(item.organisation || "AssamCareer.com")}
@@ -1533,7 +1677,8 @@ app.get("/updates/:id", (req, res) => {
     </p>
     <div class="notice-warning">
       This is an independent summary on Axom Careers.
-      Verify all recruitment details with the recruiting authority.
+      AssamCareer.com is a secondary source, not the recruiting authority.
+      Verify all recruitment details with the official notification.
     </div>
     <h2>Update Summary</h2>
     <p>${escapeHTML(item.description || "Summary not available.")}</p>
